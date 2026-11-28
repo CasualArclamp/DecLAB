@@ -7,7 +7,7 @@
 //! declab run <decoder> --file <capture> [--rate HZ] [--freq HZ] [--offset HZ]
 //!                      [--bandwidth HZ] [--seconds S] [--realtime]
 //! declab run <decoder> --radio hackrf|airspy|rtlsdr|pluto --freq HZ [--rate HZ] [--offset HZ]
-//!                      [--gain AMP,LNA,VGA | DB | agc] [--ppm PPM] [--bias-tee] [--seconds S] [--record OUT.cs8] [--record-channel OUT.cf32]
+//!                      [--gain AMP,LNA,VGA | DB | agc] [--ppm PPM] [--bias-tee] [--seconds S] [--record OUT.cs8|OUT.sigmf-meta] [--record-channel OUT.cf32|OUT.sigmf-meta]
 //!                      [--set KEY=VALUE] [--ts OUT.ts] [--pcap OUT.pcap] [--card] [--udp ADDR:PORT] [--http ADDR:PORT]
 //!                      [--auto-record DIR [--auto-record-hang S]]   (a WAV a transmission)
 //!                      [--sound]   (runs are silent unless --sound)
@@ -34,7 +34,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, bail};
 use declab_api::{Block, Iq, Sink, Tuning};
 use declab_engine::{Host, HostOptions};
-use declab_io::{IqFileReader, IqSource, format_from_path, name_hint};
+use declab_io::{IqFileReader, IqSource, name_hint, probe_capture};
 
 fn main() -> anyhow::Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -90,10 +90,12 @@ fn run(args: &[String]) -> anyhow::Result<()> {
     let source: Box<dyn IqSource> = if let Some(path) = o.get("--file") {
         let path = PathBuf::from(path);
         let hint = name_hint(&path);
-        let fmt = format_from_path(&path).context("cannot tell the sample format from the file's extension (.cs8, .cs16, .cf32, .cu8, .wav)")?;
-        let rate = o.hz("--rate")?.or(hint.sample_rate).context("give --rate: the file name does not say")?;
+        // A SigMF or WAV header's values win over the file name's.
+        let info = probe_capture(&path)?;
+        let fmt = info.format.context("cannot tell the sample format from the file's extension (.cs8, .cs16, .cf32, .cu8, .wav, .sigmf-meta)")?;
+        let rate = o.hz("--rate")?.or(info.sample_rate).or(hint.sample_rate).context("give --rate: the file name does not say")?;
         let mut r = IqFileReader::open(&path, fmt, rate, 131_072)?;
-        if let Some(f) = o.hz("--freq")?.or(hint.center_hz) {
+        if let Some(f) = o.hz("--freq")?.or(info.center_freq).or(hint.center_hz) {
             r = r.with_center_freq(f);
         }
         Box::new(r)

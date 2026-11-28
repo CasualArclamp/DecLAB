@@ -55,7 +55,7 @@ use declab_engine::{AutoRecord, DecoderView, Host, HostOptions, MAX_VFOS, Stats}
 
 /// How long a followed call's VFO stays after its grant and its voice stop.
 const FOLLOW_HANG: Duration = Duration::from_secs(4);
-use declab_io::{IqFileReader, IqSource, format_from_path, name_hint};
+use declab_io::{IqFileReader, IqSource, name_hint, probe_capture};
 use eframe::egui::{self, Color32, RichText};
 use more_radios::{Extra, MoreControl, MoreRadios};
 use waterfall::{History, RingImage};
@@ -1188,17 +1188,21 @@ impl App {
             SourceKind::File => {
                 let path = self.file.clone().ok_or("open a capture first")?;
                 let hint = name_hint(&path);
-                let fmt = format_from_path(&path)
-                    .ok_or("unknown sample format (.cs8 .cs16 .cf32 .cu8 .wav)")?;
+                // A SigMF or WAV header's values win over the file name's.
+                let info = probe_capture(&path).map_err(|e| e.to_string())?;
+                let fmt = info
+                    .format
+                    .ok_or("unknown sample format (.cs8 .cs16 .cf32 .cu8 .wav .sigmf-meta)")?;
                 let rate = self
                     .opts
                     .rate
+                    .or(info.sample_rate)
                     .or(hint.sample_rate)
                     .unwrap_or(self.file_rate);
-                self.file_rate = rate;
                 let mut r =
                     IqFileReader::open(&path, fmt, rate, 131_072).map_err(|e| e.to_string())?;
-                if let Some(c) = self.opts.freq.or(hint.center_hz) {
+                self.file_rate = r.sample_rate();
+                if let Some(c) = self.opts.freq.or(info.center_freq).or(hint.center_hz) {
                     r = r.with_center_freq(c);
                 }
                 Ok(Box::new(r))
@@ -2109,7 +2113,11 @@ impl App {
                             ui.label(RichText::new(name).color(Color32::WHITE));
                             if ui.button("Open…").clicked()
                                 && let Some(p) = rfd::FileDialog::new()
-                                    .add_filter("IQ capture", &["cs8", "cs16", "cf32", "cu8", "wav", "iq"])
+                                    .add_filter(
+                                        "IQ capture",
+                                        &["cs8", "cs16", "cf32", "cu8", "wav", "iq", "sigmf-meta", "sigmf-data", "sigmf"],
+                                    )
+                                    .add_filter("SigMF", &["sigmf-meta", "sigmf-data", "sigmf"])
                                     .pick_file()
                             {
                                 self.file = Some(p);
@@ -2292,7 +2300,15 @@ impl App {
                                     self.center_hz / 1e6,
                                     panels::value(self.rate() / 1e6)
                                 );
-                                if let Some(p) = rfd::FileDialog::new().set_file_name(name).save_file() {
+                                // The extension picks the format: a SigMF
+                                // name writes a ci8 .sigmf-data and its
+                                // .sigmf-meta.
+                                if let Some(p) = rfd::FileDialog::new()
+                                    .set_file_name(name)
+                                    .add_filter("Raw IQ", &["cs8", "cu8", "cs16", "cf32"])
+                                    .add_filter("SigMF", &["sigmf-meta", "sigmf-data"])
+                                    .save_file()
+                                {
                                     h.record(Some(p));
                                 }
                             }

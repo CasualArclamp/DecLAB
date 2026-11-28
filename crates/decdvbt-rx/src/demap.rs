@@ -333,6 +333,10 @@ impl Demapper {
         // The bit deinterleaver, a block of 126 cells at a time: each bit's
         // array rotated by its interleaver's offset, then the arrays' bytes
         // put side by side.
+        // Rust note: clippy asks for `as_chunks_mut::<{ BLOCK * V }>()`, but
+        // an expression of the const generic `V` cannot be a const argument
+        // in stable Rust, so the lint is turned off here.
+        #[allow(clippy::chunks_exact_to_as_chunks)]
         for (b, block) in out.chunks_exact_mut(BLOCK * V).enumerate() {
             let base = b * BLOCK;
             for k in 0..V {
