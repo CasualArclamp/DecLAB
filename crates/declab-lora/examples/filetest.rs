@@ -100,8 +100,10 @@ fn main() {
     let mut noise = vec![Complex32::default(); 10_000_000];
     Noise::new(3).add(&mut noise, 1e-4);
     // The four mesh bandwidths only, then all ten (the default).
-    let mut mesh = Config::default();
-    mesh.bw = core::array::from_fn(|i| i < 4);
+    let mesh = Config {
+        bw: core::array::from_fn(|i| i < 4),
+        ..Config::default()
+    };
     for (name, config) in [
         ("4 mesh bandwidths", mesh),
         ("all ten bandwidths", Config::default()),
