@@ -1673,7 +1673,7 @@ mod tests {
     #[test]
     fn settings_round_trip() {
         let mut s = Settings::default();
-        s.set("bw", "250,62.5").unwrap();
+        s.set("bw", "250,62.5,41.7,31.25,7.8").unwrap();
         s.set("sf", "8,11").unwrap();
         s.set("mt_channels", "Mine=AQ==").unwrap();
         s.set("mc_channels", "#test;Club=izOH6cXN6mrJ5e26oRXNcg==")
@@ -1688,7 +1688,17 @@ mod tests {
             }
         }
         assert_eq!(s, t);
-        assert_eq!(t.bw, [false, true, false, true]);
+        // 500, 250, 125, 62.5, 41.7, 31.25, 20.8, 15.6, 10.4, 7.8 kHz.
+        assert_eq!(
+            t.bw,
+            [false, true, false, true, true, true, false, false, false, true]
+        );
+        // Every bandwidth's label is its own.
+        let labels: Vec<String> = BANDWIDTHS.iter().map(|&b| bw_label(b)).collect();
+        assert_eq!(
+            labels,
+            ["500", "250", "125", "62.5", "41.7", "31.25", "20.8", "15.6", "10.4", "7.8"]
+        );
         assert_eq!(
             (t.lorawan_plan.as_str(), t.mt_region.as_str()),
             ("AS923-2", "EU_868")
