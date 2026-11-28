@@ -22,6 +22,11 @@ fn main() {
         ("LongFast SF11/250", Tx::meshtastic("LongFast")),
         ("LongSlow SF12/125", Tx::meshtastic("LongSlow")),
         ("MeshCore SF8/62.5", Tx::meshcore(62.5e3, 8, 8)),
+        // The narrow bandwidths (issue 27).
+        ("Narrow SF7/41.7", Tx::meshcore(125e3 / 3.0, 7, 8)),
+        ("Narrow SF9/20.8", Tx::meshcore(62.5e3 / 3.0, 9, 8)),
+        ("Narrow SF8/15.6", Tx::meshcore(15.625e3, 8, 8)),
+        ("Narrow SF7/7.8", Tx::meshcore(7.8125e3, 7, 8)),
     ];
     let want: Vec<String> = args.iter().skip(2).cloned().collect();
     let payload: Vec<u8> = (0..40u8).map(|i| i.wrapping_mul(29) ^ 0x5c).collect();
@@ -39,8 +44,11 @@ fn main() {
             let gap = (0.03 * INPUT_RATE) as usize;
             let mut x = Vec::new();
             let mut at = gap;
+            // Narrow-band radios need a TCXO: ±1 ppm there, ±3 else.
+            let narrow = tx.bw < 60e3;
+            let ppm_max = if narrow { 1.0 } else { 3.0 };
             for k in 0..frames {
-                let ppm = (k as f64 * 0.37).sin() * 3.0;
+                let ppm = (k as f64 * 0.37).sin() * ppm_max;
                 sim::modulate(
                     &tx,
                     &payload,

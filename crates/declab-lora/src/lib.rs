@@ -4,7 +4,8 @@
 //! - [`codec`]: LoRa's coding chain (gray, interleaver, Hamming, header,
 //!   whitening, CRC), ported from gr-lora_sdr (GPL-3.0-or-later).
 //! - [`receiver`]: CSS demodulation, DecLAB's own: one channel split into
-//!   62.5/125/250/500 kHz branches, every spreading factor 7–12 watched in
+//!   the ten sub-GHz bandwidths' branches (7.8 to 500 kHz), every
+//!   spreading factor 7–12 watched in
 //!   each, so the presets are found by themselves.
 //! - [`meshtastic`]: the radio header, AES-CTR with the channel's key (the
 //!   default public key built in), and the protobuf payloads (text,

@@ -72,7 +72,9 @@ fn main() {
                             declab_lora::meshcore::payload_type_name(p.payload_type),
                             p.summary
                         ),
-                        Payload::LoRaWan(w) => format!("LoRaWAN {} {}", w.mtype.name(), w.summary()),
+                        Payload::LoRaWan(w) => {
+                            format!("LoRaWAN {} {}", w.mtype.name(), w.summary())
+                        }
                         Payload::Other => format!("{} bytes", fr.payload.len()),
                     }
                 };
@@ -97,17 +99,25 @@ fn main() {
     );
     let mut noise = vec![Complex32::default(); 10_000_000];
     Noise::new(3).add(&mut noise, 1e-4);
-    let mut best = f64::MAX;
-    for _ in 0..3 {
-        let mut rx = Receiver::new(INPUT_RATE, Config::default());
-        let t = Instant::now();
-        for b in noise.chunks(65_536) {
-            rx.process(b);
+    // The four mesh bandwidths only, then all ten (the default).
+    let mut mesh = Config::default();
+    mesh.bw = core::array::from_fn(|i| i < 4);
+    for (name, config) in [
+        ("4 mesh bandwidths", mesh),
+        ("all ten bandwidths", Config::default()),
+    ] {
+        let mut best = f64::MAX;
+        for _ in 0..3 {
+            let mut rx = Receiver::new(INPUT_RATE, config.clone());
+            let t = Instant::now();
+            for b in noise.chunks(65_536) {
+                rx.process(b);
+            }
+            best = best.min(t.elapsed().as_secs_f64());
         }
-        best = best.min(t.elapsed().as_secs_f64());
+        println!(
+            "noise alone, {name}: receiver {:.2} % of a core",
+            100.0 * best / 10.0
+        );
     }
-    println!(
-        "noise alone: receiver {:.2} % of a core",
-        100.0 * best / 10.0
-    );
 }

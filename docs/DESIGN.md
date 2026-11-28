@@ -70,7 +70,7 @@ scope and milestones; update it when a decision changes.
 - (2026-11-05) **LoRa mesh** (user's choices): the `lora` plug-in
   (`declab-decoders/src/lora.rs`) over `crates/declab-lora`: LoRa CSS
   demodulation at every SF 7–12 and bandwidth 62.5/125/250/500 kHz at
-  once (the presets found by themselves), the header, coding rates and
+  once (since issue 27, all ten sub-GHz bandwidths, 7.8 to 500 kHz) (the presets found by themselves), the header, coding rates and
   CRC; Meshtastic packets (radio header, AES-CTR with the presets'
   default key, protobuf payloads: text, position, node info, telemetry,
   routing, traceroute, neighbours, waypoints, map reports) and MeshCore
@@ -1335,6 +1335,21 @@ worker read ~30 % of a core instead of ~15 %). The 500 kHz presets lose
 their outer 50 kHz each side (sensitivity, not decoding; they are not
 allowed in the EU's 869.4–869.65 MHz sub-band). Four 23-tap half-bands
 make branches at 500, 250, 125 and 62.5 kS/s, one sample a chip.
+
+*All ten sub-GHz bandwidths* (issue 27; SX1276 datasheet, RegModemConfig1
+`Bw`): three more half-bands make 31.25, 15.625 and 7.8125 kS/s. A 35-tap
+third-band filter (Nyquist-3 windowed sinc, −6 dB at the output's Nyquist
+frequency, as the half-band) makes 41.667 kS/s from the 125 kS/s branch.
+Two more half-bands make 20.833 and 10.417 kS/s from it. A branch is made
+only if it, or a branch below it, is watched.
+
+- All ten bandwidths are on by default. The six narrow branches add
+  about 0.15 to 0.3 % of a core on noise.
+- Sensitivity is the same as at the wide bandwidths: SF7/41.7 −7.5 dB,
+  SF9/20.8 −13.5, SF8/15.6 −10.5, SF7/7.8 −7.5 (`lora_sweep`, ±1 ppm).
+- Narrow bandwidths need a TCXO at both ends. The carrier offset must
+  stay inside about a quarter of the bandwidth: at 869 MHz, 1 ppm is
+  870 Hz, a ninth of 7.8 kHz.
 
 - *Detection:* per branch and SF, every other window of 2^SF samples is
   dechirped and FFT'd; three in a row with the peak within two bins and
