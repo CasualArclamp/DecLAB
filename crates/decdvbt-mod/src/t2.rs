@@ -541,7 +541,7 @@ impl T2Modulator {
         let bits = self.l1post.to_bits(&self.l1pre);
         let tx = self
             .l1coder
-            .encode_post(&bits, &self.post_layout, self.l1pre.l1_post_scrambled);
+            .encode_post(&bits, &self.post_layout, self.l1pre.post_scrambled());
         let mut post = Vec::new();
         post_cells(&tx, self.cfg.l1_mod, &mut post);
 

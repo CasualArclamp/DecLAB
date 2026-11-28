@@ -136,9 +136,9 @@ pub fn probe(path: &Path) -> Result<Option<WavIq>> {
     Err(invalid("no data chunk"))
 }
 
-/// What can be told about a capture before opening it: from a WAV header if
-/// it has one, else from its extension (format) — the caller may add its
-/// own guesses from the file name.
+/// What can be told about a capture before opening it: from a SigMF
+/// metadata file or a WAV header if it has one, else from its extension
+/// (format) — the caller may add its own guesses from the file name.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct CaptureInfo {
     pub format: Option<SampleFormat>,
@@ -149,6 +149,15 @@ pub struct CaptureInfo {
 }
 
 pub fn probe_capture(path: &Path) -> Result<CaptureInfo> {
+    // A SigMF recording's metadata is as good as a WAV header.
+    if let Some(s) = crate::sigmf::probe(path)? {
+        return Ok(CaptureInfo {
+            format: Some(s.format),
+            sample_rate: s.sample_rate,
+            center_freq: s.center_freq(),
+            wav: false,
+        });
+    }
     Ok(match probe(path)? {
         Some(w) => CaptureInfo {
             format: Some(w.format),

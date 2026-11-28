@@ -19,7 +19,11 @@ pub struct DataRate {
 }
 
 const fn dr(dr: u8, sf: u8, bw_khz: u32) -> DataRate {
-    DataRate { dr, sf, bw_hz: bw_khz as f64 * 1e3 }
+    DataRate {
+        dr,
+        sf,
+        bw_hz: bw_khz as f64 * 1e3,
+    }
 }
 
 /// `count` channels from `first_hz`, `step_hz` apart.
@@ -39,7 +43,12 @@ impl Grid {
 }
 
 const fn grid(first_hz: u32, step_hz: u32, count: u32, what: &'static str) -> Grid {
-    Grid { first_hz: first_hz as f64, step_hz: step_hz as f64, count, what }
+    Grid {
+        first_hz: first_hz as f64,
+        step_hz: step_hz as f64,
+        count,
+        what,
+    }
 }
 
 /// A LoRaWAN region's channel plan.
@@ -60,11 +69,24 @@ pub struct Plan {
 }
 
 /// The usual data rates: SF12 to SF7 at 125 kHz, and SF7 at 250 kHz.
-const RATES_EU: &[DataRate] =
-    &[dr(0, 12, 125), dr(1, 11, 125), dr(2, 10, 125), dr(3, 9, 125), dr(4, 8, 125), dr(5, 7, 125), dr(6, 7, 250)];
+const RATES_EU: &[DataRate] = &[
+    dr(0, 12, 125),
+    dr(1, 11, 125),
+    dr(2, 10, 125),
+    dr(3, 9, 125),
+    dr(4, 8, 125),
+    dr(5, 7, 125),
+    dr(6, 7, 250),
+];
 /// KR920: no 250 kHz rate.
-const RATES_KR: &[DataRate] =
-    &[dr(0, 12, 125), dr(1, 11, 125), dr(2, 10, 125), dr(3, 9, 125), dr(4, 8, 125), dr(5, 7, 125)];
+const RATES_KR: &[DataRate] = &[
+    dr(0, 12, 125),
+    dr(1, 11, 125),
+    dr(2, 10, 125),
+    dr(3, 9, 125),
+    dr(4, 8, 125),
+    dr(5, 7, 125),
+];
 /// US915: SF10 to SF7 up at 125 kHz, SF8 up at 500 kHz, SF12 to SF7 down at 500 kHz.
 const RATES_US: &[DataRate] = &[
     dr(0, 10, 125),
@@ -96,8 +118,14 @@ const RATES_AU: &[DataRate] = &[
     dr(13, 7, 500),
 ];
 /// CN470: SF12 to SF7 at 125 kHz.
-const RATES_CN470: &[DataRate] =
-    &[dr(0, 12, 125), dr(1, 11, 125), dr(2, 10, 125), dr(3, 9, 125), dr(4, 8, 125), dr(5, 7, 125)];
+const RATES_CN470: &[DataRate] = &[
+    dr(0, 12, 125),
+    dr(1, 11, 125),
+    dr(2, 10, 125),
+    dr(3, 9, 125),
+    dr(4, 8, 125),
+    dr(5, 7, 125),
+];
 
 const fn mhz(lo: f64, hi: f64) -> (f64, f64) {
     (lo * 1e6, hi * 1e6)
@@ -183,7 +211,10 @@ pub const PLANS: &[Plan] = &[
     Plan {
         name: "CN470",
         band: mhz(470.0, 510.0),
-        grids: &[grid(470_300_000, 200_000, 96, "uplink"), grid(500_300_000, 200_000, 48, "downlink")],
+        grids: &[
+            grid(470_300_000, 200_000, 96, "uplink"),
+            grid(500_300_000, 200_000, 48, "downlink"),
+        ],
         defaults: &[],
         rx2: (505.3e6, 0),
         rates: RATES_CN470,
@@ -221,7 +252,10 @@ fn tolerance_hz(hz: f64) -> f64 {
 impl Plan {
     /// The data rate SF `sf` in `bw_hz` is in this plan, if any.
     pub fn data_rate(&self, sf: u8, bw_hz: f64) -> Option<u8> {
-        self.rates.iter().find(|r| r.sf == sf && (r.bw_hz - bw_hz).abs() < 1.0).map(|r| r.dr)
+        self.rates
+            .iter()
+            .find(|r| r.sf == sf && (r.bw_hz - bw_hz).abs() < 1.0)
+            .map(|r| r.dr)
     }
 
     /// Which of this plan's channels `hz` is ("uplink ch 12", "default ch 2",
@@ -241,7 +275,8 @@ impl Plan {
             return Some("RX2".into());
         }
         // Grid plans have no channels off their grids.
-        (self.grids.is_empty() && (self.band.0..=self.band.1).contains(&hz)).then(|| "in band".into())
+        (self.grids.is_empty() && (self.band.0..=self.band.1).contains(&hz))
+            .then(|| "in band".into())
     }
 
     /// Where its channels are, in a line or two: what to tune to.
@@ -258,7 +293,11 @@ impl Plan {
             ));
         }
         if !self.defaults.is_empty() {
-            let f: Vec<String> = self.defaults.iter().map(|f| format!("{:.4}", f / 1e6)).collect();
+            let f: Vec<String> = self
+                .defaults
+                .iter()
+                .map(|f| format!("{:.4}", f / 1e6))
+                .collect();
             out.push(format!("default channels: {} MHz", f.join(", ")));
             out.push(format!(
                 "more channels set by the network: {:.3} to {:.3} MHz",
@@ -266,7 +305,11 @@ impl Plan {
                 self.band.1 / 1e6
             ));
         }
-        let rx2 = self.rates.iter().find(|r| r.dr == self.rx2.1).expect("RX2 rate listed");
+        let rx2 = self
+            .rates
+            .iter()
+            .find(|r| r.dr == self.rx2.1)
+            .expect("RX2 rate listed");
         out.push(format!(
             "RX2: {:.4} MHz DR{} (SF{} {:.0} kHz)",
             self.rx2.0 / 1e6,
@@ -274,8 +317,11 @@ impl Plan {
             rx2.sf,
             rx2.bw_hz / 1e3
         ));
-        let rates: Vec<String> =
-            self.rates.iter().map(|r| format!("DR{} SF{}/{:.0}", r.dr, r.sf, r.bw_hz / 1e3)).collect();
+        let rates: Vec<String> = self
+            .rates
+            .iter()
+            .map(|r| format!("DR{} SF{}/{:.0}", r.dr, r.sf, r.bw_hz / 1e3))
+            .collect();
         out.push(format!("rates: {}", rates.join(", ")));
         out
     }
@@ -302,7 +348,13 @@ pub fn identify(hz: f64, sf: u8, bw_hz: f64, only: Option<&str>) -> Vec<Placed> 
     let mut v: Vec<Placed> = PLANS
         .iter()
         .filter(|p| only.is_none_or(|o| p.name.eq_ignore_ascii_case(o)))
-        .filter_map(|p| Some(Placed { plan: p.name, dr: p.data_rate(sf, bw_hz)?, channel: p.channel(hz)? }))
+        .filter_map(|p| {
+            Some(Placed {
+                plan: p.name,
+                dr: p.data_rate(sf, bw_hz)?,
+                channel: p.channel(hz)?,
+            })
+        })
         .collect();
     v.sort_by_key(|p| p.channel == "in band");
     v
@@ -319,7 +371,12 @@ pub struct MtRegion {
 }
 
 const fn mt(name: &'static str, start_mhz: f64, end_mhz: f64) -> MtRegion {
-    MtRegion { name, start_mhz, end_mhz, spacing_mhz: 0.0 }
+    MtRegion {
+        name,
+        start_mhz,
+        end_mhz,
+        spacing_mhz: 0.0,
+    }
 }
 
 /// Meshtastic's regions, in its firmware's order.
@@ -354,12 +411,15 @@ pub const MT_REGIONS: &[MtRegion] = &[
 
 /// A Meshtastic region by name ("EU_868", case ignored).
 pub fn mt_region(name: &str) -> Option<&'static MtRegion> {
-    MT_REGIONS.iter().find(|r| r.name.eq_ignore_ascii_case(name))
+    MT_REGIONS
+        .iter()
+        .find(|r| r.name.eq_ignore_ascii_case(name))
 }
 
 /// The firmware's channel-name hash (djb2).
 pub fn djb2(s: &str) -> u32 {
-    s.bytes().fold(5381u32, |h, c| h.wrapping_mul(33).wrapping_add(c as u32))
+    s.bytes()
+        .fold(5381u32, |h, c| h.wrapping_mul(33).wrapping_add(c as u32))
 }
 
 /// The name the firmware hashes for a preset's default channel
@@ -395,15 +455,22 @@ impl MtRegion {
     pub fn slot(&self, hz: f64, bw_hz: f64) -> Option<u32> {
         let n = self.channels(bw_hz);
         let k = ((hz / 1e6 - self.start_mhz - bw_hz / 2e6) / (bw_hz / 1e6)).round();
-        (k >= 0.0 && k < n as f64 && (hz - self.channel_hz(k as u32, bw_hz)).abs() <= tolerance_hz(hz))
-            .then_some(k as u32)
+        (k >= 0.0
+            && k < n as f64
+            && (hz - self.channel_hz(k as u32, bw_hz)).abs() <= tolerance_hz(hz))
+        .then_some(k as u32)
     }
 }
 
 /// The Meshtastic regions and slots a frame at `hz` in `bw_hz` fits, with
 /// whether the slot is `preset`'s default ("LongFast" → its own slot).
 /// `only`: one region.
-pub fn identify_mt(hz: f64, bw_hz: f64, preset: Option<&str>, only: Option<&str>) -> Vec<(&'static str, u32, bool)> {
+pub fn identify_mt(
+    hz: f64,
+    bw_hz: f64,
+    preset: Option<&str>,
+    only: Option<&str>,
+) -> Vec<(&'static str, u32, bool)> {
     MT_REGIONS
         .iter()
         .filter(|r| only.is_none_or(|o| r.name.eq_ignore_ascii_case(o)))
@@ -431,29 +498,55 @@ mod tests {
         assert!((eu.channel_hz(0, 250e3) - 869.525e6).abs() < 1.0);
         let hits = identify_mt(906.875e6 + 4e3, 250e3, Some("LongFast"), None);
         assert!(hits.contains(&("US", 19, true)), "{hits:?}");
-        assert!(identify_mt(869.525e6, 250e3, Some("LongFast"), Some("EU_868")) == vec![("EU_868", 0, true)]);
+        assert!(
+            identify_mt(869.525e6, 250e3, Some("LongFast"), Some("EU_868"))
+                == vec![("EU_868", 0, true)]
+        );
     }
 
     #[test]
     fn lorawan_channels_and_rates() {
         assert_eq!(
             identify(868.1e6 + 6e3, 12, 125e3, None)[0],
-            Placed { plan: "EU868", channel: "default ch 1".into(), dr: 0 }
+            Placed {
+                plan: "EU868",
+                channel: "default ch 1".into(),
+                dr: 0
+            }
         );
         // US915 uplink 8 (903.9 MHz) at SF10: DR0, the slowest.
         let us = identify(903.9e6, 10, 125e3, Some("us915"));
-        assert_eq!(us, vec![Placed { plan: "US915", channel: "uplink ch 8".into(), dr: 0 }]);
+        assert_eq!(
+            us,
+            vec![Placed {
+                plan: "US915",
+                channel: "uplink ch 8".into(),
+                dr: 0
+            }]
+        );
         // SF12 at 125 kHz is no US915 uplink rate.
         assert!(identify(903.9e6, 12, 125e3, Some("US915")).is_empty());
         // A 500 kHz downlink, and the 500 kHz uplinks.
-        assert_eq!(identify(923.9e6, 12, 500e3, Some("US915"))[0].channel, "downlink ch 1");
+        assert_eq!(
+            identify(923.9e6, 12, 500e3, Some("US915"))[0].channel,
+            "downlink ch 1"
+        );
         assert_eq!(identify(904.6e6, 8, 500e3, Some("US915"))[0].dr, 4);
         // Off the grid: not US915.
         assert!(identify(903.95e6, 10, 125e3, Some("US915")).is_empty());
         // AS923-2's first default is AS923-1's less 1.8 MHz.
-        assert_eq!(identify(921.4e6, 7, 125e3, Some("AS923-2"))[0].channel, "default ch 1");
-        assert_eq!(identify(869.525e6, 12, 125e3, Some("EU868"))[0].channel, "RX2");
-        assert_eq!(identify(867.7e6, 9, 125e3, Some("EU868"))[0].channel, "in band");
+        assert_eq!(
+            identify(921.4e6, 7, 125e3, Some("AS923-2"))[0].channel,
+            "default ch 1"
+        );
+        assert_eq!(
+            identify(869.525e6, 12, 125e3, Some("EU868"))[0].channel,
+            "RX2"
+        );
+        assert_eq!(
+            identify(867.7e6, 9, 125e3, Some("EU868"))[0].channel,
+            "in band"
+        );
         for p in PLANS {
             assert!(p.describe().len() >= 2);
             assert!(p.data_rate(p.rates[0].sf, p.rates[0].bw_hz).is_some());

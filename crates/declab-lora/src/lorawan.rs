@@ -36,7 +36,10 @@ impl MType {
     }
 
     pub fn uplink(self) -> bool {
-        matches!(self, MType::JoinRequest | MType::UnconfirmedUp | MType::ConfirmedUp | MType::Rejoin)
+        matches!(
+            self,
+            MType::JoinRequest | MType::UnconfirmedUp | MType::ConfirmedUp | MType::Rejoin
+        )
     }
 }
 
@@ -61,7 +64,11 @@ pub struct Data {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Body {
     Data(Data),
-    Join { join_eui: u64, dev_eui: u64, dev_nonce: u16 },
+    Join {
+        join_eui: u64,
+        dev_eui: u64,
+        dev_nonce: u16,
+    },
     /// Encrypted (join accept) or not LoRaWAN's to define.
     Opaque(usize),
 }
@@ -100,9 +107,16 @@ pub fn parse(b: &[u8]) -> Option<Frame> {
             if body.len() != 18 {
                 return None;
             }
-            Body::Join { join_eui: le(&body[..8]), dev_eui: le(&body[8..16]), dev_nonce: le(&body[16..]) as u16 }
+            Body::Join {
+                join_eui: le(&body[..8]),
+                dev_eui: le(&body[8..16]),
+                dev_nonce: le(&body[16..]) as u16,
+            }
         }
-        MType::UnconfirmedUp | MType::UnconfirmedDown | MType::ConfirmedUp | MType::ConfirmedDown => {
+        MType::UnconfirmedUp
+        | MType::UnconfirmedDown
+        | MType::ConfirmedUp
+        | MType::ConfirmedDown => {
             if body.len() < 7 {
                 return None;
             }
@@ -126,7 +140,12 @@ pub fn parse(b: &[u8]) -> Option<Frame> {
         }
         _ => Body::Opaque(body.len()),
     };
-    Some(Frame { mtype, major, body, mic })
+    Some(Frame {
+        mtype,
+        major,
+        body,
+        mic,
+    })
 }
 
 /// The network a DevAddr belongs to, for the NetIDs most heard: The Things
@@ -160,7 +179,11 @@ impl Frame {
                 }
                 s
             }
-            Body::Join { join_eui, dev_eui, dev_nonce } => {
+            Body::Join {
+                join_eui,
+                dev_eui,
+                dev_nonce,
+            } => {
                 format!("DevEUI {dev_eui:016X} · JoinEUI {join_eui:016X} · DevNonce {dev_nonce}")
             }
             Body::Opaque(n) => format!("{n} bytes"),
@@ -179,7 +202,10 @@ impl Frame {
 
     /// Name and value pairs for the packet's details.
     pub fn fields(&self) -> Vec<(String, String)> {
-        let mut f = vec![("LoRaWAN".to_string(), format!("{} (R{})", self.mtype.name(), self.major + 1))];
+        let mut f = vec![(
+            "LoRaWAN".to_string(),
+            format!("{} (R{})", self.mtype.name(), self.major + 1),
+        )];
         match &self.body {
             Body::Data(d) => {
                 let net = network(d.dev_addr).map_or(String::new(), |n| format!(" ({n})"));
@@ -196,26 +222,46 @@ impl Frame {
                     flags.push("ACK");
                 }
                 if d.class_b_or_pending {
-                    flags.push(if self.mtype.uplink() { "Class B" } else { "FPending" });
+                    flags.push(if self.mtype.uplink() {
+                        "Class B"
+                    } else {
+                        "FPending"
+                    });
                 }
                 if !flags.is_empty() {
                     f.push(("FCtrl".into(), flags.join(" ")));
                 }
                 if !d.fopts.is_empty() {
-                    f.push(("FOpts".into(), d.fopts.iter().map(|b| format!("{b:02X}")).collect()));
+                    f.push((
+                        "FOpts".into(),
+                        d.fopts.iter().map(|b| format!("{b:02X}")).collect(),
+                    ));
                 }
                 match d.fport {
-                    Some(0) => f.push(("FPort".into(), format!("0 (MAC commands, {} bytes)", d.payload_len))),
-                    Some(p) => f.push(("FPort".into(), format!("{p} ({} bytes, encrypted)", d.payload_len))),
+                    Some(0) => f.push((
+                        "FPort".into(),
+                        format!("0 (MAC commands, {} bytes)", d.payload_len),
+                    )),
+                    Some(p) => f.push((
+                        "FPort".into(),
+                        format!("{p} ({} bytes, encrypted)", d.payload_len),
+                    )),
                     None => {}
                 }
             }
-            Body::Join { join_eui, dev_eui, dev_nonce } => {
+            Body::Join {
+                join_eui,
+                dev_eui,
+                dev_nonce,
+            } => {
                 f.push(("DevEUI".into(), format!("{dev_eui:016X}")));
                 f.push(("JoinEUI".into(), format!("{join_eui:016X}")));
                 f.push(("DevNonce".into(), dev_nonce.to_string()));
             }
-            Body::Opaque(n) => f.push(("body".into(), format!("{n} bytes (encrypted or proprietary)"))),
+            Body::Opaque(n) => f.push((
+                "body".into(),
+                format!("{n} bytes (encrypted or proprietary)"),
+            )),
         }
         f.push(("MIC".into(), format!("{:08X}", self.mic)));
         f
@@ -230,16 +276,25 @@ mod tests {
     fn unconfirmed_uplink() {
         // MHDR 0x40, DevAddr 260B1A2C, FCtrl ADR + 1 byte FOpts, FCnt 42,
         // FOpts 02 (LinkCheckReq), FPort 1, 3 bytes, MIC.
-        let b = [0x40, 0x2C, 0x1A, 0x0B, 0x26, 0x81, 0x2A, 0x00, 0x02, 0x01, 0xAA, 0xBB, 0xCC, 1, 2, 3, 4];
+        let b = [
+            0x40, 0x2C, 0x1A, 0x0B, 0x26, 0x81, 0x2A, 0x00, 0x02, 0x01, 0xAA, 0xBB, 0xCC, 1, 2, 3,
+            4,
+        ];
         let f = parse(&b).unwrap();
         assert_eq!(f.mtype, MType::UnconfirmedUp);
         let Body::Data(d) = &f.body else { panic!() };
-        assert_eq!((d.dev_addr, d.fcnt, d.fport, d.payload_len), (0x260B1A2C, 42, Some(1), 3));
+        assert_eq!(
+            (d.dev_addr, d.fcnt, d.fport, d.payload_len),
+            (0x260B1A2C, 42, Some(1), 3)
+        );
         assert!(d.adr && !d.ack);
         assert_eq!(d.fopts, vec![0x02]);
         assert_eq!(f.mic, 0x04030201);
         assert_eq!(network(d.dev_addr), Some("The Things Network"));
-        assert_eq!(f.summary(), "DevAddr 260B1A2C · FCnt 42 · port 1 · 3 bytes · 1 bytes of MAC commands");
+        assert_eq!(
+            f.summary(),
+            "DevAddr 260B1A2C · FCnt 42 · port 1 · 3 bytes · 1 bytes of MAC commands"
+        );
     }
 
     #[test]
@@ -252,7 +307,11 @@ mod tests {
         let f = parse(&b).unwrap();
         assert_eq!(
             f.body,
-            Body::Join { join_eui: 0x70B3D57ED0000001, dev_eui: 0x0004A30B001C0530, dev_nonce: 0x1234 }
+            Body::Join {
+                join_eui: 0x70B3D57ED0000001,
+                dev_eui: 0x0004A30B001C0530,
+                dev_nonce: 0x1234
+            }
         );
         assert_eq!(f.from_to(), "0004A30B001C0530 → network");
     }

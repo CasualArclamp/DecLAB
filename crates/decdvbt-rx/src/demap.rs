@@ -311,6 +311,9 @@ impl Demapper {
 
     /// The soft bits from the gathered cells, deinterleaved, into `out`.
     #[inline(always)]
+    // `as_chunks_mut::<{ BLOCK * V }>()`, as clippy asks, needs a const
+    // expression of the generic V, which stable Rust does not allow.
+    #[allow(clippy::chunks_exact_to_as_chunks)]
     fn make<const V: usize>(&mut self, out: &mut [i8]) {
         let cells = self.cells;
         // Log-likelihood ratio = (d1² − d0²) / (2 s²) for s² the noise power
@@ -333,6 +336,10 @@ impl Demapper {
         // The bit deinterleaver, a block of 126 cells at a time: each bit's
         // array rotated by its interleaver's offset, then the arrays' bytes
         // put side by side.
+        // Rust note: clippy asks for `as_chunks_mut::<{ BLOCK * V }>()`, but
+        // an expression of the const generic `V` cannot be a const argument
+        // in stable Rust, so the lint is turned off here.
+        #[allow(clippy::chunks_exact_to_as_chunks)]
         for (b, block) in out.chunks_exact_mut(BLOCK * V).enumerate() {
             let base = b * BLOCK;
             for k in 0..V {

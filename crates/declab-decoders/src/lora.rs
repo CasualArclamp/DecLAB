@@ -28,7 +28,7 @@ use declab_api::{
     Sink, WaterfallRow,
 };
 use declab_lora::meshtastic::{self, node_name};
-use declab_lora::receiver::{BANDWIDTHS, Config, INPUT_RATE, ROW_BINS, RxFrame};
+use declab_lora::receiver::{BANDWIDTHS, Config, DEFAULT_BW, INPUT_RATE, N_BW, ROW_BINS, RxFrame};
 use declab_lora::{Keys, Payload, Receiver, decode_payload, lorawan, meshcore, region};
 
 /// The host filters to this much of the 1 MS/s channel. 400 kHz makes the
@@ -52,7 +52,7 @@ impl DecoderFactory for Factory {
             name: "LoRa mesh",
             family: Family::Other,
             standard: "LoRa CSS; Meshtastic, MeshCore",
-            summary: "LoRa (SF7–12, 62.5–500 kHz, found by itself): Meshtastic and MeshCore packets, default keys built in",
+            summary: "LoRa (SF7–12, 7.8–500 kHz, found by itself): Meshtastic and MeshCore packets, default keys built in",
         }
     }
 
@@ -79,7 +79,8 @@ impl DecoderFactory for Factory {
 }
 
 /// What the panel can change, as [`Command::Set`] keys and values:
-/// `bw` ("500,250,125,62.5", the bandwidths watched), `sf` ("7,8,…,12"),
+/// `bw` ("500,250,125,62.5", the bandwidths watched: also 41.7, 31.25,
+/// 20.8, 15.6, 10.4, 7.8, or "all"), `sf` ("7,8,…,12"),
 /// `mt_channels` (Meshtastic channels besides the presets' defaults:
 /// "Name=PSK;…", PSK in base64 as the apps show it), `mc_channels`
 /// (MeshCore channels besides Public: "#hashtag;Name=PSK;…"), `bad_crc`
@@ -88,7 +89,7 @@ impl DecoderFactory for Factory {
 /// which plan or region frames are placed in.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Settings {
-    pub bw: [bool; 4],
+    pub bw: [bool; N_BW],
     pub sf: [bool; 6],
     pub mt_channels: Vec<(String, String)>,
     pub mc_channels: Vec<(String, String)>,
@@ -102,7 +103,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Settings {
-            bw: [true; 4],
+            bw: DEFAULT_BW,
             sf: [true; 6],
             mt_channels: Vec::new(),
             mc_channels: Vec::new(),
@@ -113,11 +114,16 @@ impl Default for Settings {
     }
 }
 
+/// A bandwidth as the radios' settings name it, kHz: "125", "62.5",
+/// "31.25", "41.7", "7.8" (Semtech's labels: 7.8125 kHz is "7.8").
 fn bw_label(bw: f64) -> String {
-    if bw == 62.5e3 {
-        "62.5".into()
+    let k = bw / 1e3;
+    if k >= 100.0 {
+        format!("{k:.0}")
+    } else if (k * 100.0).fract() == 0.0 && (k * 10.0).fract() != 0.0 {
+        format!("{k:.2}")
     } else {
-        format!("{:.0}", bw / 1e3)
+        format!("{k:.1}")
     }
 }
 
@@ -235,10 +241,15 @@ impl Settings {
             return String::new();
         }
         let hits = region::identify(hz, sf, bw_hz, only(&self.lorawan_plan).as_deref());
-        let Some(first) = hits.first() else { return String::new() };
+        let Some(first) = hits.first() else {
+            return String::new();
+        };
         // The plans that put it on the same channel and rate, together.
-        let plans: Vec<&str> =
-            hits.iter().filter(|h| h.channel == first.channel && h.dr == first.dr).map(|h| h.plan).collect();
+        let plans: Vec<&str> = hits
+            .iter()
+            .filter(|h| h.channel == first.channel && h.dr == first.dr)
+            .map(|h| h.plan)
+            .collect();
         format!("{} {} DR{}", plans.join("/"), first.channel, first.dr)
     }
 
@@ -479,7 +490,8 @@ impl Lora {
             // The RF frequency, when the source says where it is tuned.
             if self.rx.centre_hz > 0.0 {
                 let hz = self.rx.centre_hz + f.cfo_hz;
-                row.fields.push(("frequency".into(), format!("{:.4} MHz", hz / 1e6)));
+                row.fields
+                    .push(("frequency".into(), format!("{:.4} MHz", hz / 1e6)));
                 row.region = self.settings.place(hz, f.sf, f.bw_hz, f.sync);
                 if !row.region.is_empty() {
                     row.fields.push(("region".into(), row.region.clone()));
@@ -686,13 +698,16 @@ impl Lora {
                     row.fields.extend(w.fields());
                     // The devices heard, by DevAddr (or DevEUI when joining).
                     let id = match &w.body {
-                        lorawan::Body::Data(d) if w.mtype.uplink() => Some(format!("{:08X}", d.dev_addr)),
+                        lorawan::Body::Data(d) if w.mtype.uplink() => {
+                            Some(format!("{:08X}", d.dev_addr))
+                        }
                         lorawan::Body::Join { dev_eui, .. } => Some(format!("{dev_eui:016X}")),
                         _ => None,
                     };
                     if let Some(id) = id {
                         let (snr, at) = (f.snr_db, f.at_s);
-                        let (kind, summary, place) = (row.kind.clone(), row.summary.clone(), row.region.clone());
+                        let (kind, summary, place) =
+                            (row.kind.clone(), row.summary.clone(), row.region.clone());
                         let n = self.node(Net::LoRaWan, &id, at);
                         n.count += 1;
                         n.last_s = at;
@@ -700,7 +715,11 @@ impl Lora {
                         if let lorawan::Body::Data(d) = &w.body {
                             n.name = lorawan::network(d.dev_addr).unwrap_or_default().into();
                         }
-                        n.kind = if place.is_empty() { "device".into() } else { place };
+                        n.kind = if place.is_empty() {
+                            "device".into()
+                        } else {
+                            place
+                        };
                         n.latest = format!("{kind}: {summary}");
                     }
                 }
@@ -930,7 +949,10 @@ pub mod panel {
     use declab_api::{Command, Panel};
     use egui::{Color32, RichText, Ui};
 
-    use super::{BANDWIDTHS, MsgRow, Net, News, NodeRow, PacketRow, Settings, bw_label, clock, meshtastic, region};
+    use super::{
+        BANDWIDTHS, MsgRow, Net, News, NodeRow, PacketRow, Settings, bw_label, clock, meshtastic,
+        region,
+    };
 
     const GREY: Color32 = Color32::from_gray(154);
     const GREEN: Color32 = Color32::from_rgb(110, 210, 120);
@@ -1320,28 +1342,41 @@ pub mod panel {
         /// The LoRaWAN plan and Meshtastic region frames are placed in, and
         /// where their channels are (what to put the VFOs on).
         fn regions(&mut self, ui: &mut Ui) {
-            ui.label(RichText::new("Regions: which channel and data rate a frame was sent on").color(GREY));
+            ui.label(
+                RichText::new("Regions: which channel and data rate a frame was sent on")
+                    .color(GREY),
+            );
             ui.horizontal(|ui| {
                 ui.label("LoRaWAN plan");
-                egui::ComboBox::from_id_salt("lora_plan").selected_text(self.s.lorawan_plan.clone()).show_ui(
-                    ui,
-                    |ui| {
-                        ui.selectable_value(&mut self.s.lorawan_plan, "auto".to_string(), "auto (every plan)");
+                egui::ComboBox::from_id_salt("lora_plan")
+                    .selected_text(self.s.lorawan_plan.clone())
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(
+                            &mut self.s.lorawan_plan,
+                            "auto".to_string(),
+                            "auto (every plan)",
+                        );
                         for p in region::PLANS {
-                            ui.selectable_value(&mut self.s.lorawan_plan, p.name.to_string(), p.name);
+                            ui.selectable_value(
+                                &mut self.s.lorawan_plan,
+                                p.name.to_string(),
+                                p.name,
+                            );
                         }
-                    },
-                );
+                    });
                 ui.label("Meshtastic region");
-                egui::ComboBox::from_id_salt("lora_mt_region").selected_text(self.s.mt_region.clone()).show_ui(
-                    ui,
-                    |ui| {
-                        ui.selectable_value(&mut self.s.mt_region, "auto".to_string(), "auto (every region)");
+                egui::ComboBox::from_id_salt("lora_mt_region")
+                    .selected_text(self.s.mt_region.clone())
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(
+                            &mut self.s.mt_region,
+                            "auto".to_string(),
+                            "auto (every region)",
+                        );
                         for r in region::MT_REGIONS {
                             ui.selectable_value(&mut self.s.mt_region, r.name.to_string(), r.name);
                         }
-                    },
-                );
+                    });
             });
             let small = |t: String| RichText::new(t).size(11.0).color(GREY);
             if let Some(p) = region::plan(&self.s.lorawan_plan) {
@@ -1376,7 +1411,8 @@ pub mod panel {
                 )
                 .color(GREY),
             );
-            ui.horizontal(|ui| {
+            // Ten boxes: wrap them when the panel is narrow.
+            ui.horizontal_wrapped(|ui| {
                 ui.label("bandwidth");
                 for (i, b) in BANDWIDTHS.iter().enumerate() {
                     ui.checkbox(&mut self.s.bw[i], format!("{} kHz", bw_label(*b)));
@@ -1538,8 +1574,11 @@ mod tests {
             && m.from == "Delta"
             && m.channel == "Public"));
         // Placed in Meshtastic's EU_868 band, on LongFast's own channel.
-        let mt: Vec<&PacketRow> =
-            news.iter().flat_map(|n| &n.packets).filter(|p| p.net == Net::Meshtastic).collect();
+        let mt: Vec<&PacketRow> = news
+            .iter()
+            .flat_map(|n| &n.packets)
+            .filter(|p| p.net == Net::Meshtastic)
+            .collect();
         assert!(!mt.is_empty());
         for p in mt {
             assert_eq!(p.region, "EU_868 ch 1 (LongFast default)");
@@ -1573,8 +1612,17 @@ mod tests {
         // An unconfirmed uplink from a TTN device on EU868's first default
         // channel at SF9 (DR3), its crystal 4 kHz off.
         let fs = INPUT_RATE;
-        let tx = sim::Tx { bw: 125e3, sf: 9, cr: 1, sync: lorawan::SYNC_WORD, preamble: 8 };
-        let bytes = [0x40, 0x2C, 0x1A, 0x0B, 0x26, 0x80, 0x07, 0x00, 0x02, 0xDE, 0xAD, 0xBE, 0xEF, 1, 2, 3, 4];
+        let tx = sim::Tx {
+            bw: 125e3,
+            sf: 9,
+            cr: 1,
+            sync: lorawan::SYNC_WORD,
+            preamble: 8,
+        };
+        let bytes = [
+            0x40, 0x2C, 0x1A, 0x0B, 0x26, 0x80, 0x07, 0x00, 0x02, 0xDE, 0xAD, 0xBE, 0xEF, 1, 2, 3,
+            4,
+        ];
         let mut x = Vec::new();
         sim::modulate(&tx, &bytes, fs, 4e3, 0.0, 0.5, 30_000, &mut x);
         x.resize(x.len() + 60_000, Complex32::default());
@@ -1585,7 +1633,11 @@ mod tests {
         for (i, b) in x.chunks(65_536).enumerate() {
             let block = Block {
                 iq: b,
-                tuning: Tuning { center_hz: 868.1e6, sample_rate: fs, generation: 0 },
+                tuning: Tuning {
+                    center_hz: 868.1e6,
+                    sample_rate: fs,
+                    generation: 0,
+                },
                 first_sample: (i * 65_536) as u64,
                 dropped_before: 0,
                 live: false,
@@ -1604,16 +1656,24 @@ mod tests {
         assert_eq!(p.kind, "Unconfirmed data up");
         assert_eq!(p.summary, "DevAddr 260B1A2C · FCnt 7 · port 2 · 4 bytes");
         assert_eq!(p.region, "EU868 default ch 1 DR3");
-        assert!(p.fields.iter().any(|(k, v)| k == "DevAddr" && v == "260B1A2C (The Things Network)"));
+        assert!(
+            p.fields
+                .iter()
+                .any(|(k, v)| k == "DevAddr" && v == "260B1A2C (The Things Network)")
+        );
         // Fixed to another plan, the same frame fits nothing.
         d.settings.lorawan_plan = "US915".into();
-        assert_eq!(d.settings.place(868.104e6, 9, 125e3, Some(lorawan::SYNC_WORD)), "");
+        assert_eq!(
+            d.settings
+                .place(868.104e6, 9, 125e3, Some(lorawan::SYNC_WORD)),
+            ""
+        );
     }
 
     #[test]
     fn settings_round_trip() {
         let mut s = Settings::default();
-        s.set("bw", "250,62.5").unwrap();
+        s.set("bw", "250,62.5,41.7,31.25,7.8").unwrap();
         s.set("sf", "8,11").unwrap();
         s.set("mt_channels", "Mine=AQ==").unwrap();
         s.set("mc_channels", "#test;Club=izOH6cXN6mrJ5e26oRXNcg==")
@@ -1628,8 +1688,21 @@ mod tests {
             }
         }
         assert_eq!(s, t);
-        assert_eq!(t.bw, [false, true, false, true]);
-        assert_eq!((t.lorawan_plan.as_str(), t.mt_region.as_str()), ("AS923-2", "EU_868"));
+        // 500, 250, 125, 62.5, 41.7, 31.25, 20.8, 15.6, 10.4, 7.8 kHz.
+        assert_eq!(
+            t.bw,
+            [false, true, false, true, true, true, false, false, false, true]
+        );
+        // Every bandwidth's label is its own.
+        let labels: Vec<String> = BANDWIDTHS.iter().map(|&b| bw_label(b)).collect();
+        assert_eq!(
+            labels,
+            ["500", "250", "125", "62.5", "41.7", "31.25", "20.8", "15.6", "10.4", "7.8"]
+        );
+        assert_eq!(
+            (t.lorawan_plan.as_str(), t.mt_region.as_str()),
+            ("AS923-2", "EU_868")
+        );
         assert_eq!(t.sf, [false, true, false, false, true, false]);
         let (k, e) = t.keys();
         assert!(e.is_empty() && k.meshcore.len() == 3 && k.meshtastic[0].name == "Mine");

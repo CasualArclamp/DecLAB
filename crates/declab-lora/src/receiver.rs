@@ -1,8 +1,11 @@
 // made by CasualArclamp
 //! LoRa demodulation, every preset at once.
 //!
-//! The channel (1 MS/s) is halved by half-band filters into four branches
-//! at exactly the four bandwidths' chip rates: 500, 250, 125 and 62.5 kS/s.
+//! The channel (1 MS/s) is cut down into ten branches at exactly the ten
+//! sub-GHz bandwidths' chip rates (Semtech SX1276 datasheet, RegModemConfig1
+//! `Bw`): half-band filters make 500, 250, 125, 62.5, 31.25, 15.625 and
+//! 7.8125 kS/s, and a third-band filter on the 125 kS/s branch makes
+//! 41.667 kS/s, halved again to 20.833 and 10.417 kS/s ([`BRANCHES`]).
 //! At one sample a chip a dechirped symbol is one FFT bin, and a time
 //! offset moves the peak as a frequency offset does, with one difference:
 //! a chirp late by a fraction τ of a sample is e^(−j2πτ) out of phase from
@@ -47,8 +50,13 @@
 //!
 //! Sensitivity (`lora_sweep`, 50 % of frames, 40 bytes, with offset and
 //! drift): SF7 −6.5 dB, SF9 −13, SF11 −18.7, SF12 −22 in the signal's
-//! bandwidth (Semtech: −7.5, −12.5, −17.5, −20). CPU at 1 MS/s, every
-//! preset watched: ~1.5 % of a core on noise.
+//! bandwidth (Semtech: −7.5, −12.5, −17.5, −20); the narrow bandwidths
+//! the same (SF7 at 41.7 and 7.8 kHz −7.5, SF9 at 20.8 kHz −13.5). CPU at
+//! 1 MS/s, every bandwidth and SF watched: ~0.9 % of a core on noise.
+//!
+//! **Narrow bandwidths** need a TCXO at both ends: the carrier offset must
+//! stay inside about a quarter of the bandwidth, and 1 ppm at 869 MHz is
+//! already 870 Hz, a ninth of 7.8 kHz.
 
 use std::sync::Arc;
 
@@ -57,8 +65,40 @@ use rustfft::{Fft, FftPlanner};
 
 use crate::codec::{self, Decoder, Frame};
 
-/// The four bandwidths, widest first (branch order).
-pub const BANDWIDTHS: [f64; 4] = [500e3, 250e3, 125e3, 62.5e3];
+/// Number of bandwidths (and branches).
+pub const N_BW: usize = 10;
+/// The ten sub-GHz bandwidths, widest first (branch order). SX1276
+/// datasheet, RegModemConfig1 `Bw`: 7.8, 10.4, 15.6, 20.8, 31.25, 41.7,
+/// 62.5, 125, 250 and 500 kHz, which are 500 kHz ÷ 2^k and ÷ 3·2^k.
+pub const BANDWIDTHS: [f64; N_BW] = [
+    500e3,
+    250e3,
+    125e3,
+    62.5e3,
+    125e3 / 3.0,
+    31.25e3,
+    62.5e3 / 3.0,
+    15.625e3,
+    31.25e3 / 3.0,
+    7.8125e3,
+];
+/// How each branch is made: (source, decimation). Source `None` is the
+/// input; `Some(i)` is branch i (always an earlier one).
+const BRANCHES: [(Option<usize>, usize); N_BW] = [
+    (None, 2),
+    (Some(0), 2),
+    (Some(1), 2),
+    (Some(2), 2),
+    (Some(2), 3),
+    (Some(3), 2),
+    (Some(4), 2),
+    (Some(5), 2),
+    (Some(6), 2),
+    (Some(7), 2),
+];
+/// The bandwidths a default [`Config`] watches: all ten. The six narrow
+/// branches add 0.15 % of a core on noise (`filetest`: 0.77 → 0.92 %).
+pub const DEFAULT_BW: [bool; N_BW] = [true; N_BW];
 pub const SFS: std::ops::RangeInclusive<u8> = 7..=12;
 /// The rate the receiver wants: twice the widest bandwidth.
 pub const INPUT_RATE: f64 = 1e6;
@@ -75,7 +115,7 @@ pub const ROW_BINS: usize = 64;
 #[derive(Debug, Clone, PartialEq)]
 pub struct Config {
     /// One flag per [`BANDWIDTHS`] entry.
-    pub bw: [bool; 4],
+    pub bw: [bool; N_BW],
     /// One flag per SF 7..=12.
     pub sf: [bool; 6],
 }
@@ -83,7 +123,7 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         Config {
-            bw: [true; 4],
+            bw: DEFAULT_BW,
             sf: [true; 6],
         }
     }
@@ -180,6 +220,86 @@ impl HalfBand {
         }
         // Keep what the next call needs: from c − 11.
         self.hist.drain(..c - 11);
+    }
+}
+
+/// Decimate by three: a Nyquist-3 low-pass (windowed sinc, −6 dB at the
+/// output's Nyquist frequency, as the half-band is at its own), so a
+/// branch at 125 ÷ 3 kS/s sees its chirps as the half-band branches do.
+struct ThirdBand {
+    /// h[−M..=M], M = [`Self::M`].
+    taps: [f32; 2 * ThirdBand::M + 1],
+    hist: Vec<Complex32>,
+}
+
+impl ThirdBand {
+    /// Half-length in input samples: ±17, about the half-band's ±5.5
+    /// output samples.
+    const M: usize = 17;
+
+    fn new() -> Self {
+        let bessel_i0 = |x: f64| {
+            let (mut s, mut t) = (1.0, 1.0);
+            for k in 1..30 {
+                t *= (x / 2.0) * (x / 2.0) / (k * k) as f64;
+                s += t;
+            }
+            s
+        };
+        let beta = 7.0;
+        let m = (Self::M + 1) as f64;
+        let mut taps = [0f32; 2 * Self::M + 1];
+        for (i, t) in taps.iter_mut().enumerate() {
+            let n = i as f64 - Self::M as f64;
+            let x = std::f64::consts::PI * n / 3.0;
+            let sinc = if n == 0.0 { 1.0 } else { x.sin() / x };
+            let w = bessel_i0(beta * (1.0 - (n / m) * (n / m)).max(0.0).sqrt()) / bessel_i0(beta);
+            *t = (sinc * w / 3.0) as f32;
+        }
+        // Unity gain at DC, as the half-band has.
+        let sum: f32 = taps.iter().sum();
+        for t in &mut taps {
+            *t /= sum;
+        }
+        ThirdBand {
+            taps,
+            hist: vec![Complex32::default(); 2 * Self::M],
+        }
+    }
+
+    /// Appends the decimated samples of `x` to `out`.
+    fn process(&mut self, x: &[Complex32], out: &mut Vec<Complex32>) {
+        self.hist.extend_from_slice(x);
+        let n = self.hist.len();
+        let m = Self::M;
+        let mut c = m;
+        while c + m < n {
+            let w = &self.hist[c - m..=c + m];
+            // Every third tap but the centre is zero; the sum is short
+            // anyway (35 taps at 125 kS/s), so it stays plain.
+            let acc = w
+                .iter()
+                .zip(&self.taps)
+                .fold(Complex32::default(), |a, (&s, &t)| a + s * t);
+            out.push(acc);
+            c += 3;
+        }
+        self.hist.drain(..c - m);
+    }
+}
+
+/// A branch's decimator.
+enum Stage {
+    Half(HalfBand),
+    Third(ThirdBand),
+}
+
+impl Stage {
+    fn process(&mut self, x: &[Complex32], out: &mut Vec<Complex32>) {
+        match self {
+            Stage::Half(h) => h.process(x, out),
+            Stage::Third(t) => t.process(x, out),
+        }
     }
 }
 
@@ -444,9 +564,11 @@ pub struct Receiver {
     rate: f64,
     /// RF of the channel's centre (0 if unknown: no clock-drift tracking).
     pub centre_hz: f64,
-    stages: Vec<HalfBand>,
+    /// One decimator per branch ([`BRANCHES`]).
+    stages: Vec<Stage>,
     branches: Vec<Branch>,
-    bufs: [Vec<Complex32>; 5],
+    /// The input, then each branch's samples.
+    bufs: [Vec<Complex32>; N_BW + 1],
     /// Frames finished since last taken.
     pub frames: Vec<RxFrame>,
     pub stats: Stats,
@@ -489,7 +611,13 @@ impl Receiver {
             config,
             rate,
             centre_hz: 0.0,
-            stages: (0..4).map(|_| HalfBand::new()).collect(),
+            stages: BRANCHES
+                .iter()
+                .map(|&(_, d)| match d {
+                    2 => Stage::Half(HalfBand::new()),
+                    _ => Stage::Third(ThirdBand::new()),
+                })
+                .collect(),
             branches,
             bufs: Default::default(),
             frames: Vec::new(),
@@ -512,17 +640,31 @@ impl Receiver {
     }
 
     pub fn process(&mut self, iq: &[Complex32]) {
-        // The half-band chain: input → 500k → 250k → 125k → 62.5k.
+        // The decimation tree ([`BRANCHES`]): input → 500k → 250k → 125k
+        // → 62.5k → 31.25k → …, and 125k → 41.7k → 20.8k → 10.4k.
         self.bufs[0].clear();
         self.bufs[0].extend_from_slice(iq);
-        // Stop halving once no branch below needs it.
-        let lowest = (0..4).rev().find(|&i| self.branches[i].on).unwrap_or(0);
-        for s in 0..=lowest {
-            let (a, b) = self.bufs.split_at_mut(s + 1);
-            b[0].clear();
-            self.stages[s].process(&a[s], &mut b[0]);
+        // A branch is made if it is watched or a watched branch comes
+        // from it (sources are earlier, so one pass backwards does it).
+        let mut need = [false; N_BW];
+        for i in (0..N_BW).rev() {
+            need[i] |= self.branches[i].on;
+            if let (Some(src), true) = (BRANCHES[i].0, need[i]) {
+                need[src] = true;
+            }
         }
-        for bi in 0..4 {
+        for (i, &(src, _)) in BRANCHES.iter().enumerate() {
+            if !need[i] {
+                continue;
+            }
+            // bufs[0] is the input, bufs[i + 1] branch i; the source is
+            // always below the output, so split there to borrow both.
+            let from = src.map_or(0, |s| s + 1);
+            let (a, b) = self.bufs.split_at_mut(i + 1);
+            b[0].clear();
+            self.stages[i].process(&a[from], &mut b[0]);
+        }
+        for bi in 0..N_BW {
             if !self.branches[bi].on {
                 continue;
             }
@@ -1044,6 +1186,19 @@ mod tests {
         ppm: f64,
         seed: u64,
     ) -> (Vec<RxFrame>, Stats) {
+        run_with(tx, payload, snr_db, freq, ppm, seed, Config::default())
+    }
+
+    /// [`run`] with the receiver set by `config`.
+    fn run_with(
+        tx: &Tx,
+        payload: &[u8],
+        snr_db: f64,
+        freq: f64,
+        ppm: f64,
+        seed: u64,
+        config: Config,
+    ) -> (Vec<RxFrame>, Stats) {
         let fs = INPUT_RATE;
         let mut x = Vec::new();
         let gap = (0.05 * fs) as usize;
@@ -1060,7 +1215,7 @@ mod tests {
         for c in &mut x {
             *c /= peak;
         }
-        let mut rx = Receiver::new(fs, Config::default());
+        let mut rx = Receiver::new(fs, config);
         rx.centre_hz = 869.525e6;
         for b in x.chunks(10_000) {
             rx.process(b);
@@ -1104,6 +1259,36 @@ mod tests {
                 f.iter()
                     .all(|f| f.sync == Some(0x2b) && f.sf == sf && f.bw_hz == bw)
             );
+        }
+    }
+
+    #[test]
+    fn narrow_bandwidths_decode() {
+        // Issue 27: the six narrow bandwidths, every branch watched at
+        // once (so a frame must be found in its own branch only).
+        let payload: Vec<u8> = (0..12u8).collect();
+        let all = Config::default();
+        for &bw in &BANDWIDTHS[4..] {
+            for sf in [7u8, 9] {
+                let tx = Tx {
+                    bw,
+                    sf,
+                    cr: 1,
+                    sync: 0x12,
+                    preamble: 8,
+                };
+                // An offset of a tenth of the bandwidth, and 0.5 ppm.
+                let (f, st) = run_with(&tx, &payload, 5.0, bw / 10.0, 0.5, 7, all.clone());
+                assert_eq!(decoded(&f, &payload), 2, "bw {bw} sf {sf}: {st:?}");
+                assert!(
+                    f.iter().all(|f| f.bw_hz == bw && f.sf == sf),
+                    "bw {bw} sf {sf}"
+                );
+                assert!(
+                    f.iter()
+                        .all(|f| (f.cfo_hz - bw / 10.0).abs() < bw / 100.0 + 5.0)
+                );
+            }
         }
     }
 

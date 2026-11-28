@@ -146,6 +146,22 @@ impl L1Pre {
         })
     }
 
+    /// Whether L1-post is scrambled. EN 302 755 V1.3.1 §7.2.2 defines
+    /// L1_POST_SCRAMBLED (and T2_BASE_LITE) in what V1.2.1 and V1.1.1 had
+    /// as RESERVED bits. A transmitter that signals T2_VERSION '0000' or
+    /// '0001' can send those bits as ones (issue 28: a V1.2.1 network
+    /// sends all seven as ones), so the flag counts only from T2_VERSION
+    /// '0010' (V1.3.1) on.
+    pub fn post_scrambled(&self) -> bool {
+        self.t2_version >= 2 && self.l1_post_scrambled
+    }
+
+    /// Whether this is a T2-base signal also decodable by a T2-Lite
+    /// receiver (V1.3.1 on only; see [`Self::post_scrambled`]).
+    pub fn base_lite(&self) -> bool {
+        self.t2_version >= 2 && self.t2_base_lite
+    }
+
     /// The FFT size, from S2's first field.
     pub fn fft(&self) -> Option<Fft> {
         Fft::from_s2_code(self.s2 >> 1)
@@ -376,6 +392,24 @@ impl L1Post {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn v1_3_1_flags_count_only_from_t2_version_2() {
+        // Issue 28: a V1.2.1 network (T2_VERSION '0001') sends the seven
+        // reserved bits after T2_VERSION as ones. They are not
+        // L1_POST_SCRAMBLED and T2_BASE_LITE there.
+        let (mut pre, _) = single_plp();
+        pre.l1_post_scrambled = true;
+        pre.t2_base_lite = true;
+        pre.reserved = 15;
+        for (version, flags) in [(0u8, false), (1, false), (2, true), (3, true)] {
+            pre.t2_version = version;
+            let back = L1Pre::from_bits(&pre.to_bits()).unwrap();
+            assert!(back.l1_post_scrambled, "the raw bit is kept");
+            assert_eq!(back.post_scrambled(), flags, "T2_VERSION {version}");
+            assert_eq!(back.base_lite(), flags, "T2_VERSION {version}");
+        }
+    }
 
     /// What gr-dtv's frame mapper writes for a single-PLP 256-QAM 2/3 stream.
     fn single_plp() -> (L1Pre, L1Post) {

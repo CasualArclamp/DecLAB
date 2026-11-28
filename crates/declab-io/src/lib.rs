@@ -11,6 +11,7 @@ pub mod file;
 pub mod net;
 pub mod raw_stream;
 pub mod rtlsdr_proto;
+pub mod sigmf;
 pub mod wav;
 
 #[cfg(feature = "rtlsdr")]
@@ -38,6 +39,7 @@ pub use net::{NetIqControl, NetIqSettings, NetIqSource, NetMode, NetSample};
 pub use decimate::{DECIMATIONS, Decimate, snap_decimation};
 pub use file::{IqFileReader, IqFileWriter, NameHint, format_from_path, name_hint};
 pub use rtlsdr_proto::{RtlGains, RtlSettings};
+pub use sigmf::{SigmfInfo, is_sigmf_path};
 pub use wav::{CaptureInfo, WavIq, probe_capture};
 
 #[cfg(feature = "rtlsdr")]

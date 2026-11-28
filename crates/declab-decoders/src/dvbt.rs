@@ -179,37 +179,43 @@ impl Dvbt {
     fn services(&mut self, secs: f64, out: &mut Sink) {
         self.stream_mbps = Some(self.ts_bytes as f64 * 8.0 / secs / 1e6);
         self.ts_bytes = 0;
-        let report = self.analyser.report();
-        let mut services: Vec<Service> = report
-            .programmes
-            .iter()
-            .filter(|p| p.number != 0)
-            .map(|p| Service {
-                id: u32::from(p.number),
-                name: p.name.clone().unwrap_or_default(),
-                provider: p.provider.clone().unwrap_or_default(),
-                kind: p.service_type.map_or("", service_type_name).to_string(),
-            })
-            .collect();
-        services.sort_by_key(|s| {
-            let p = report.programmes.iter().find(|p| u32::from(p.number) == s.id);
-            (p.and_then(|p| p.lcn).unwrap_or(u16::MAX), s.id)
-        });
-        if services != self.last_services {
-            out.services = Some(services.clone());
-            self.last_services = services;
+        ts_services(&mut self.analyser, &mut self.last_services, out);
+    }
+}
+
+/// The services the TS tables list (in their LCN order) when they change,
+/// and each one's now/next. DVB-C's decoder shares it.
+pub(crate) fn ts_services(analyser: &mut TsAnalyser, last: &mut Vec<Service>, out: &mut Sink) {
+    let report = analyser.report();
+    let mut services: Vec<Service> = report
+        .programmes
+        .iter()
+        .filter(|p| p.number != 0)
+        .map(|p| Service {
+            id: u32::from(p.number),
+            name: p.name.clone().unwrap_or_default(),
+            provider: p.provider.clone().unwrap_or_default(),
+            kind: p.service_type.map_or("", service_type_name).to_string(),
+        })
+        .collect();
+    services.sort_by_key(|s| {
+        let p = report.programmes.iter().find(|p| u32::from(p.number) == s.id);
+        (p.and_then(|p| p.lcn).unwrap_or(u16::MAX), s.id)
+    });
+    if services != *last {
+        out.services = Some(services.clone());
+        *last = services;
+    }
+    for p in &report.programmes {
+        let mut line = String::new();
+        if let Some(e) = &p.now {
+            line = format!("Now: {}", e.name);
         }
-        for p in &report.programmes {
-            let mut line = String::new();
-            if let Some(e) = &p.now {
-                line = format!("Now: {}", e.name);
-            }
-            if let Some(e) = &p.next {
-                line = format!("{line}{}Next: {}", if line.is_empty() { "" } else { " · " }, e.name);
-            }
-            if !line.is_empty() {
-                out.text.push((u32::from(p.number), line));
-            }
+        if let Some(e) = &p.next {
+            line = format!("{line}{}Next: {}", if line.is_empty() { "" } else { " · " }, e.name);
+        }
+        if !line.is_empty() {
+            out.text.push((u32::from(p.number), line));
         }
     }
 }

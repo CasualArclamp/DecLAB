@@ -28,6 +28,7 @@ pub fn family_colour(f: Family) -> Color32 {
     match f {
         Family::Terrestrial => Color32::from_rgb(255, 176, 40),
         Family::Satellite => Color32::from_rgb(95, 176, 255),
+        Family::Cable => Color32::from_rgb(70, 215, 205),
         Family::Radio => Color32::from_rgb(110, 230, 130),
         Family::Analog => Color32::from_rgb(210, 155, 255),
         Family::Voice => Color32::from_rgb(255, 120, 110),
@@ -297,6 +298,15 @@ pub fn icon(painter: &egui::Painter, id: &str, p: Pos2, s: f32, ink: Color32) {
             painter.line_segment([r.center_bottom(), r.center_bottom() + vec2(0.0, s * 0.3)], st);
             painter.line_segment([r.center_top(), r.center_top() + vec2(-s * 0.45, -s * 0.5)], st);
             painter.line_segment([r.center_top(), r.center_top() + vec2(s * 0.45, -s * 0.5)], st);
+        }
+        "dvbc" => {
+            // A television fed by a cable from the wall below it.
+            let r = Rect::from_center_size(p + vec2(0.0, -s * 0.15), vec2(s * 1.8, s * 1.2));
+            painter.rect_stroke(r, 2.0, st, egui::StrokeKind::Middle);
+            let a = r.center_bottom();
+            let pts = vec![a, a + vec2(0.0, s * 0.35), a + vec2(s * 0.7, s * 0.35), a + vec2(s * 0.7, s * 0.85)];
+            painter.add(Shape::line(pts, st));
+            painter.circle_filled(a + vec2(s * 0.7, s * 0.85), 2.2, ink);
         }
         "dvbs" | "s2ts" => dish(painter),
         "sat" => {

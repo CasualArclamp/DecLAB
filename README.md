@@ -18,12 +18,13 @@ in Rust, all from one portable `.exe`.
 | | Modes |
 |---|---|
 | 🛰️ **Satellite** | DVB-S, DVB-S2 and DVB-S2X (found blind, ACM): transport streams with the same services list, player and guide, and GSE as IP datagrams to a PCAP |
+| 🔌 **Cable TV** | DVB-C, 16 to 256-QAM (64 and 256-QAM found blind), with the same services list and player as DVB-T ([details](docs/DESIGN.md#37-dvb-c-2026-11-28-issue-29)) |
 | 📺 **Terrestrial TV** | DVB-T and DVB-T2 (found blind), with the programme guide, Red Button and transport-stream out |
 | 📻 **Digital radio** | DAB and DAB+, with station text (DLS) and slideshows |
 | 〰️ **Analog** | FM with RDS, NFM, AM, USB, LSB, DSB and CW; squelch by level, SNR or noise |
 | 📟 **Pagers** | POCSAG and FLEX |
 | 🌡️ **ISM devices** | Weather stations and sensors, remotes and door/window sensors, tyre-pressure sensors, energy monitors and meters on 433, 868, 315, 345 and 915 MHz, as [rtl_433](https://github.com/merbanan/rtl_433) decodes them (Oregon Scientific, Acurite, LaCrosse, Fine Offset/Ecowitt, Bresser, Nexus and more), plus your own flex decoders; bursts found anywhere in a 2 MHz channel, several at once |
-| 📡 **LoRa mesh** | Meshtastic and MeshCore: every LoRa preset (SF7–12, 62.5–500 kHz) found by itself; Meshtastic's default channels decrypted (text, positions, node info, telemetry), MeshCore's adverts and Public channel; LoRaWAN headers (DevAddr, FCnt, port, join requests); each frame placed in its region's channel and data rate (LoRaWAN Regional Parameters plans, Meshtastic regions); nodes, messages and packets tables |
+| 📡 **LoRa mesh** | Meshtastic and MeshCore: every LoRa preset (SF7–12, all ten bandwidths 7.8–500 kHz) found by itself; Meshtastic's default channels decrypted (text, positions, node info, telemetry), MeshCore's adverts and Public channel; LoRaWAN headers (DevAddr, FCnt, port, join requests); each frame placed in its region's channel and data rate (LoRaWAN Regional Parameters plans, Meshtastic regions); nodes, messages and packets tables |
 | 🎙️ **Digital voice** | DMR (Tier I, II and III, LRRP positions), NXDN48, NXDN96, P25 phase 1 and phase 2 (TDMA, scrambling found by itself; a control channel's grants open a VFO for each call) and TETRA, detected by itself; data as a hex dump, LRRP table and IP view |
 
 **Several decoders at once.** Run up to eight VFOs on one radio, each with its
@@ -172,6 +173,7 @@ declab run wfm --net tcp://127.0.0.1:7777 --iq int8 --rate 10M --freq 98M --offs
 IQ files are read as cs8, cu8, cs16 or cf32 (from the extension); the
 centre frequency and rate are taken from names like
 `x_98.000MHz_10Msps.cs8`.
+DecLAB also reads and records SigMF (`.sigmf-meta`, `.sigmf-data`, `.sigmf`): see [docs/DESIGN.md](docs/DESIGN.md) section 36.
 
 ## How it fits together
 
