@@ -408,6 +408,17 @@ none. The card shows RDS sync, RDS SNR and corrected blocks.
 - **PLP choice:** the DVB-T/T2 decoder sends L1-post's PLPs to its
   Settings panel; the pick goes back as `plp` (`auto` = the first data
   PLP) and is kept between runs.
+- **T2_VERSION and the V1.3.1 flags** (issue 28): EN 302 755 V1.3.1
+  §7.2.2 puts L1_POST_SCRAMBLED and T2_BASE_LITE in bits that V1.2.1
+  had as RESERVED. A Hungarian MinDig mux (538 MHz, 32K ext, 19/128,
+  PP2, L1-post 16-QAM) signals T2_VERSION '0001' and sends all seven of
+  those bits as ones. The receiver descrambled L1-post, the CRC failed
+  and the signal never locked. Now `L1Pre::post_scrambled()` and
+  `base_lite()` read the flags only from T2_VERSION '0010' on.
+  The reporter's recording also has short sample gaps (about one each
+  0.5 s, a timing step of about 15 samples). These lose about a quarter
+  of the LDPC blocks in that recording. They are in the file, not in
+  the receiver.
 - **Scopes drawn as fine points:** a texture, a physical pixel to a dot,
   brighter where dots pile up (DecDVB-T's way); DVB sends 6000 cells.
 - GUI: `--play SID`, `--window ts|epg`, `--settings` opens on the running

@@ -733,7 +733,7 @@ impl T2Receiver {
             .collect();
         let mut llr = Vec::new();
         post_llrs(&cells, &var, l1mod, &mut llr);
-        let bits = coder.decode_post(&llr, &layout, pre.l1_post_scrambled)?;
+        let bits = coder.decode_post(&llr, &layout, pre.post_scrambled())?;
         L1Post::from_bits(&bits, pre)
     }
 
@@ -841,7 +841,7 @@ impl T2Receiver {
                 );
                 post = self
                     .coder
-                    .decode_post(&pl, &layout, t.l1pre.l1_post_scrambled)
+                    .decode_post(&pl, &layout, t.l1pre.post_scrambled())
                     .and_then(|b| L1Post::from_bits(&b, &t.l1pre));
             }
         }
