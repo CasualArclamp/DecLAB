@@ -76,6 +76,10 @@ opt-level = 3
 [profile.dev.package.decsat-mod]
 opt-level = 3
 
+# DVB-C (crates/decdvbc).
+[profile.dev.package.decdvbc]
+opt-level = 3
+
 [profile.release]
 debug = "line-tables-only"
 lto = "thin"

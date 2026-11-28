@@ -139,6 +139,7 @@ Shared crates are merged once; standard-specific DSP is copied in with a
 | `declab-mheg` | DecDVB-T's Red Button engine |
 | `declab-audio`, `declab-video` | DecDVB-T's player side; DAB audio decoders from DecDAB |
 | `decdvbt-core`, `-fec`, `-ofdm`, `-rx`, `-ts`, `-mod` | copied from DecDVB-T (`5e9b249`) under their own names (see §11); `decdvbt-dsp` is `declab-dsp` (identical) |
+| `decdvbc` | new (§37): the DVB-C receiver and a test modulator; the outer code is `decdvbt-fec`/`-rx`'s |
 | `declab-dvbs` | `decsat-dsp`/`-frame`/`-fec`/`-modem` DVB parts, `decsat-gse`, `decsat-ip` |
 | `declab-dab` | `decdab-ofdm`, `-fic`, `-msc`, `-fec`, `-codecs`, `-data`, `decdab-fdk-sys` |
 | `apps/declab-gui`, `apps/declab-cli` | new, built from the three GUIs' parts |
@@ -168,7 +169,8 @@ DecLAB is GPL-3.0-or-later, so DAB+ uses libxaac (§20).
 | S1 | Network IQ source: raw IQ over TCP (connect or listen) or UDP, rtl_tcp recognised and tuned; SDR++'s IQ Exporter as the way in for radios without a driver here (SDRplay RSPduo) | ✅ 2026-11-03 against a stand-in sender (`net_send`); SDR++ itself not yet tried. Native SDRplay API next |
 | I1 | ISM devices (rtl_433's protocols): wideband burst finder, OOK/FSK pulse detection, rtl_433's slicers, device decoders from 29 rtl_433 files, flex decoder, heard-devices table, simulator | ✅ 2026-11-05 in simulation only: no real sensor heard yet |
 | L1 | LoRa mesh: CSS receiver for every preset at once, Meshtastic (default keys) and MeshCore (adverts, Public channel) packets, nodes/messages/packets tabs, simulator | ✅ 2026-11-05 in simulation; live, real LoRa frames (another 0x12 user) decode with good CRCs; no Meshtastic/MeshCore heard yet (§32) |
-| later | DLL plug-ins; DVB-C (port of `Documents\DecSAT\dvbc_decode.py`); modulators |
+| C1 | DVB-C (EN 300 429) as a plug-in, `dvbc`: 16 to 256-QAM, blind equaliser, TS, services and player as DVB-T (issue 29) | ✅ 2026-11-28 in simulation only (§37): no real DVB-C recording yet |
+| later | DLL plug-ins; modulators |
 
 ## 4. Notes from M1a (2026-10-27)
 
@@ -1594,3 +1596,85 @@ A retune during a recording starts a new capture. DecLAB writes the
 metadata file again at each change, so an interrupted recording has
 correct metadata. DecLAB does not write `.sigmf` archives: a tar header
 needs the data size before the data. A record path `OUT.sigmf` writes the pair too.
+
+## 37. DVB-C (2026-11-28, issue 29)
+
+- **One plug-in, `dvbc`** (`declab-decoders/src/dvbc.rs`, family Cable), on
+  the new crate `decdvbc`. The standard is ETSI EN 300 429 (ITU-T J.83
+  Annex A). The receiver takes the radio's own samples. The symbol rate
+  must be set: 6.900 MBd by default.
+- **Chain** (`decdvbc/src/rx.rs`):
+  1. A polyphase square-root raised cosine (roll-off 0.15, ±6 symbols,
+     256 phases) filters and resamples to 2 samples a symbol.
+  2. An AGC, then a Gardner timing loop steers the resampler.
+  3. A T/2 equaliser of 16 taps starts blind with the CMA.
+  4. The fourth power of the CMA's last 16384 outputs gives the carrier
+     offset (a line at 4 times the offset, range ±Rs/8) and the phase to
+     a quarter turn.
+  5. The equaliser then changes to decisions, with a second-order carrier
+     loop.
+  6. The slicer gives the labels. The differential code on the two MSBs
+     (clause 8) is undone, and the m-tuples are joined into bytes.
+  7. DVB-T's outer decoder (`decdvbt_rx::outer`) does the rest: the sync
+     byte hunt at all 8 bit alignments, the I = 12, M = 17 deinterleaver,
+     RS(204,188) and the energy dispersal. EN 300 429 clause 7 is the same
+     as EN 300 744 clause 4.3.
+- **Constellations** (`decdvbc/src/qam.rs`) come from figures 7 and 8 of
+  EN 300 429 V1.2.1 and table 1. For 16, 64 and 256-QAM the even LSBs are
+  a Gray code for the I level in quadrant 1, and the odd LSBs a Gray code
+  for the Q level. 32 and 128-QAM are tables. A test checks points from
+  each figure.
+- **Search:** "auto" tries 64-QAM, then 256-QAM. Each try has 300 000
+  symbols (43 ms at 6.9 MBd) to give one RS block that corrects. A turned
+  spectrum changes only the labels, so both senses run side by side until
+  one gives a good block. No good block for 1 000 000 symbols: the
+  receiver starts again from the CMA.
+- **Settings** (panel, and `--set`): `symbol_rate` in Hz (the panel has
+  6900, 6875, 6952 and 5217 kBd), `qam` (`auto`, `16` to `256`),
+  `inversion` (`auto`, `normal`, `inverted`). The symbol rate is not found
+  blind: a rate that is wrong by 0.4 % does not lock.
+- **The TS** goes to `Sink::ts` and through `decdvbt_ts::TsAnalyser`, the
+  same as DVB-T (`dvbt::ts_services` is shared). The services list, now and
+  next, the player and `.ts` out work as for DVB-T.
+- **Card:** the constellation, the symbol rate, the spectrum's sense, MER
+  against the C/N that this receiver needs (`Order::qef_cn_db`), the
+  carrier offset, the clock error, the stream rate and the RS counts.
+- **Family:** `Family::Cable` ("Cable TV") is new in `declab-api`, with
+  its colour and a wheel icon.
+- **Simulator:** `dvbc_make` (`declab-decoders/examples`) writes a carrier
+  at any sample rate (10 MS/s by default, 8 MS/s also works) with noise, a
+  carrier offset, a symbol clock offset and an optional turned spectrum. It
+  sends the test stream of `decdvbt_mod::ts` or a `.ts` file. C/N is the
+  carrier over the noise in a bandwidth of the symbol rate (C/N = Es/N0).
+- **Sensitivity** (`dvbc_sweep`, 6.9 MBd, carrier offset +60 kHz, clock
+  +30 ppm, constellation and spectrum found blind, 2 s a point):
+
+  | Signal | No packet lost at | Packets lost below that |
+  |---|---|---|
+  | 64-QAM, 10 MS/s | 23.0 dB (35 644 of 50 037 blocks corrected) | 16 at 22.5 dB, 461 at 22.0 dB, 4959 at 21.5 dB |
+  | 64-QAM, 8 MS/s | 23.0 dB | 26 at 22.5 dB |
+  | 256-QAM, 10 MS/s | 29.5 dB (30 326 of 65 138 blocks corrected) | 1 at 29.0 dB, 7 at 28.5 dB, 257 at 28.0 dB |
+  | 256-QAM, 8 MS/s | 29.5 dB | 7 at 29.0 dB |
+  | 16-QAM (set), 10 MS/s, 1 s | 17.0 dB | 7 at 16.5 dB |
+  | 32-QAM (set), 10 MS/s, 1 s | 20.0 dB | 3 at 19.5 dB |
+  | 128-QAM (set), 10 MS/s, 1 s | 26.0 dB | 2 at 25.5 dB |
+
+  "Lost" counts the gaps in the test packets' counter after the first good
+  packet. The card's "QEF" mark is the left column. At high C/N a few RS
+  blocks fail in the first milliseconds, before the first good block; the
+  decoder sends nothing out before that block.
+
+  The MER that the receiver shows is within 0.2 dB of the C/N at 10 MS/s,
+  so the loss of the equaliser and the loops is small. At 8 MS/s the edge
+  of the spectrum folds over, and the MER is about 0.3 dB lower.
+- **CPU:** one thread. At 10 MS/s and 6.9 MBd the receiver uses 0.42 to
+  0.50 s of a Ryzen 7 9800X3D core for each second of signal (more at low
+  C/N, where RS works harder). The resampler is about 0.15 s of that. In
+  the GUI the decoder shows 40 % of a core. Four changes made it faster:
+  the filter sums in eight lanes (SIMD) on separate I and Q arrays, no
+  `floor()` or `round()` (a C library call without SSE4.1), a carrier
+  phasor in place of `sin_cos`, and equaliser updates on every second
+  symbol after the lock.
+- **Not tested:** no real DVB-C recording exists yet. Not tried: echoes
+  and tilt of a real cable network, the phase noise of a real tuner, a
+  symbol rate search, annex B and C (J.83 B/C, 6 MHz channels).
