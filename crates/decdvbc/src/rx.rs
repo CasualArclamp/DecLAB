@@ -46,6 +46,11 @@ const EST_SYMBOLS: usize = 16_384;
 const EST_FFT: usize = 1 << 18;
 /// Symbols a constellation is given to correct a block.
 const TRY_SYMBOLS: u64 = 300_000;
+/// Good blocks a reading must give in one try before it counts. On noise
+/// RS(204,188) wrongly corrects about one block in 10^5, which at 34 000
+/// blocks a second is a false block every few seconds; three in one try
+/// (about 1100 blocks) do not come by chance.
+const LOCK_BLOCKS: u32 = 3;
 /// Symbols with no good block after which the lock is given up.
 const LOST_SYMBOLS: u64 = 1_000_000;
 /// CMA step sizes, first and after [`CMA_FAST`] symbols.
@@ -109,7 +114,9 @@ struct Path {
     demap: Demapper,
     bytes: Vec<u8>,
     outer: OuterDecoder,
-    /// When (symbols) a block last corrected.
+    /// Blocks that corrected in this reading.
+    good: u32,
+    /// When (symbols) a block last corrected, once [`LOCK_BLOCKS`] have.
     good_at: Option<u64>,
 }
 
@@ -120,6 +127,7 @@ impl Path {
             demap: Demapper::new(order),
             bytes: Vec::with_capacity(16_384),
             outer: OuterDecoder::new(),
+            good: 0,
             good_at: None,
         }
     }
@@ -209,6 +217,8 @@ pub struct Receiver {
     out: Vec<u8>,
     mer: f32,
     found_inverted: Option<bool>,
+    /// Eye openings since the last lock (or start), for the log.
+    tries: u64,
     scope: Vec<Iq>,
     scope_at: usize,
     log: Vec<String>,
@@ -259,6 +269,7 @@ impl Receiver {
             out: Vec::new(),
             mer: 1.0,
             found_inverted: None,
+            tries: 0,
             scope: Vec::with_capacity(SCOPE),
             scope_at: 0,
             log: Vec::new(),
@@ -514,11 +525,21 @@ impl Receiver {
         let theta = (f64::from(th0) + f64::from(w) * k as f64) as f32;
         self.rot = Iq::from_polar(1.0, -theta);
         self.est.clear();
-        self.log.push(format!(
-            "DVB-C: eye open, carrier {:+.1} kHz, trying {}",
-            f64::from(w) * self.cfg.symbol_rate / std::f64::consts::TAU / 1e3,
-            self.cst.order.name()
-        ));
+        // Each try is about 43 ms: log the first for each constellation,
+        // then one in a hundred.
+        self.tries += 1;
+        if self.tries <= self.trials.len() as u64 || self.tries.is_multiple_of(100) {
+            self.log.push(format!(
+                "DVB-C: eye open, carrier {:+.1} kHz, trying {}{}",
+                f64::from(w) * self.cfg.symbol_rate / std::f64::consts::TAU / 1e3,
+                self.cst.order.name(),
+                if self.tries > self.trials.len() as u64 {
+                    format!(" (try {}, no good block yet)", self.tries)
+                } else {
+                    String::new()
+                }
+            ));
+        }
     }
 
     /// Bytes to the outer decoders; the lock is judged by their blocks.
@@ -529,7 +550,9 @@ impl Receiver {
             self.scratch.clear();
             p.outer.push(&p.bytes, &mut self.scratch);
             p.bytes.clear();
-            if p.outer.stats.clean + p.outer.stats.corrected > before {
+            let after = p.outer.stats.clean + p.outer.stats.corrected;
+            p.good = p.good.saturating_add((after - before) as u32);
+            if after > before && p.good >= LOCK_BLOCKS {
                 p.good_at = Some(now);
             }
             if p.good_at.is_some() {
@@ -548,6 +571,7 @@ impl Receiver {
                 if let Some(p) = self.paths.iter().find(|p| p.good_at.is_some()) {
                     self.found_inverted = Some(p.inverted);
                     self.stage = Stage::Locked;
+                    self.tries = 0;
                     self.log.push(format!(
                         "DVB-C: locked, {}{}",
                         self.cst.order.name(),
