@@ -43,6 +43,8 @@ decsat-frame = { path = "../decsat-frame" }
 decsat-gse = { path = "../decsat-gse" }
 decsat-ts = { path = "../decsat-ts" }
 decsat-modem = { path = "../decsat-modem" }
+# DVB-C (crates/decdvbc); its outer decoder is DVB-T's.
+decdvbc = { path = "../decdvbc" }
 egui = { workspace = true, optional = true }
 
 [dev-dependencies]

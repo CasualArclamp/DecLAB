@@ -12,6 +12,7 @@ mod analog_rds;
 mod analog_squelch;
 mod dab;
 mod dmr;
+mod dvbc;
 mod dvbt;
 #[cfg(feature = "ui")]
 mod gate_panel;
@@ -34,6 +35,7 @@ pub static ALL: &[&dyn DecoderFactory] = &[
     &dvbt::Factory,
     &dab::Factory,
     &sat::Factory,
+    &dvbc::Factory,
     &analog::Factory(Mode::Wfm),
     &analog::Factory(Mode::Nfm),
     &analog::Factory(Mode::Am),

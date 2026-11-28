@@ -311,6 +311,9 @@ impl Demapper {
 
     /// The soft bits from the gathered cells, deinterleaved, into `out`.
     #[inline(always)]
+    // `as_chunks_mut::<{ BLOCK * V }>()`, as clippy asks, needs a const
+    // expression of the generic V, which stable Rust does not allow.
+    #[allow(clippy::chunks_exact_to_as_chunks)]
     fn make<const V: usize>(&mut self, out: &mut [i8]) {
         let cells = self.cells;
         // Log-likelihood ratio = (d1² − d0²) / (2 s²) for s² the noise power

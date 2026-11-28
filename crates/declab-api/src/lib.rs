@@ -40,6 +40,8 @@ pub enum Family {
     Terrestrial,
     /// DVB-S, DVB-S2/S2X, DVB-RCS2 return.
     Satellite,
+    /// DVB-C.
+    Cable,
     /// DAB, DAB+.
     Radio,
     /// AM, FM, SSB, CW.
@@ -52,13 +54,21 @@ pub enum Family {
 }
 
 impl Family {
-    pub const ALL: [Family; 6] =
-        [Family::Terrestrial, Family::Satellite, Family::Radio, Family::Analog, Family::Voice, Family::Other];
+    pub const ALL: [Family; 7] = [
+        Family::Terrestrial,
+        Family::Satellite,
+        Family::Cable,
+        Family::Radio,
+        Family::Analog,
+        Family::Voice,
+        Family::Other,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
             Family::Terrestrial => "Terrestrial TV",
             Family::Satellite => "Satellite",
+            Family::Cable => "Cable TV",
             Family::Radio => "Digital radio",
             Family::Analog => "Analog",
             Family::Voice => "Digital voice",

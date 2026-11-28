@@ -584,6 +584,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "decdvbc"
+version = "0.5.0"
+dependencies = [
+ "decdvbt-fec",
+ "decdvbt-mod",
+ "decdvbt-rx",
+ "num-complex",
+ "rustfft",
+]
+
+[[package]]
 name = "decdvbt-audio"
 version = "0.5.0"
 dependencies = [
@@ -708,6 +719,7 @@ dependencies = [
  "decdab-fic",
  "decdab-msc",
  "decdab-ofdm",
+ "decdvbc",
  "decdvbt-core",
  "decdvbt-mod",
  "decdvbt-ofdm",
