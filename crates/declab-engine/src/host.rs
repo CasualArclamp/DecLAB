@@ -277,7 +277,7 @@ struct VfoShared {
     /// The decoder's sound to a WAV file (`Host::write_audio`).
     wav_file: Mutex<Option<WavOut>>,
     /// The channel IQ the decoder is fed, as cf32 (`Host::record_channel`).
-    chan_file: Mutex<Option<std::io::BufWriter<std::fs::File>>>,
+    chan_file: Mutex<Option<IqFileWriter>>,
     /// This VFO's volume against the master (0 mutes it), `f32` bits.
     gain: AtomicU32,
     /// Its id, for the shared speaker.
@@ -611,16 +611,21 @@ impl Host {
     /// Write the focused VFO's channel, as its decoder receives it (filtered,
     /// at the decoder's rate), to `path` as cf32 (interleaved little-endian
     /// f32 I and Q), or stop. A long recording of one channel costs a few
-    /// hundred kB/s where the radio's own stream costs 20 MB/s.
+    /// hundred kB/s where the radio's own stream costs 20 MB/s. A SigMF name
+    /// (`.sigmf-meta`, `.sigmf-data`) writes the pair, `cf32_le` with the
+    /// channel's rate and centre frequency.
     pub fn record_channel(&self, path: Option<PathBuf>) -> std::io::Result<()> {
-        use std::io::Write;
         let Some(v) = self.focused() else { return Ok(()) };
         let mut f = v.vs.chan_file.lock().unwrap();
-        if let Some(mut old) = f.take() {
-            old.flush()?;
+        if let Some(old) = f.take() {
+            old.finish().map_err(std::io::Error::other)?;
         }
         if let Some(p) = path {
-            *f = Some(std::io::BufWriter::with_capacity(1 << 20, std::fs::File::create(p)?));
+            // Rate and centre are not known here: the worker gives them
+            // with the first block (`set_tuning`).
+            let w = IqFileWriter::create_recording(&p, SampleFormat::Cf32, 0.0, 0.0)
+                .map_err(std::io::Error::other)?;
+            *f = Some(w);
         }
         Ok(())
     }
@@ -681,7 +686,8 @@ impl Host {
     }
 
     /// Start recording the raw samples to `path` (format from its extension,
-    /// .cs8 if none), or stop.
+    /// .cs8 if none; a SigMF name writes a ci8 `.sigmf-data` and its
+    /// `.sigmf-meta`), or stop.
     pub fn record(&self, path: Option<PathBuf>) {
         let _ = self.cmd.send(SourceCmd::Record(path));
     }
@@ -878,8 +884,9 @@ fn source_thread(
                     }
                 }
                 Ok(SourceCmd::Record(Some(path))) => {
+                    // A SigMF name has no format in it: ci8, as the default.
                     let fmt = format_from_path(&path).unwrap_or(SampleFormat::Cs8);
-                    match IqFileWriter::create(&path, fmt) {
+                    match IqFileWriter::create_recording(&path, fmt, rate, center) {
                         Ok(w) => recorder = Some((path, w, 0)),
                         Err(e) => error = Some(format!("recording: {e}")),
                     }
@@ -924,7 +931,8 @@ fn source_thread(
         }
 
         if let Some((_, w, bytes)) = &mut recorder {
-            let r = meter.time(Stage::Record, || w.write(&buf));
+            // A retune starts a new SigMF capture (nothing for raw files).
+            let r = meter.time(Stage::Record, || w.set_tuning(rate, center).and_then(|()| w.write(&buf)));
             match r {
                 Ok(()) => *bytes += (n * 2) as u64,
                 Err(e) => {
@@ -1214,11 +1222,8 @@ fn worker_thread(
                 stream_s += iq.len() as f64 / out_rate;
                 rf_hz = meta.center_hz + offset;
                 if let Some(f) = vs.chan_file.lock().unwrap().as_mut() {
-                    use std::io::Write;
-                    for z in iq {
-                        let _ = f.write_all(&z.re.to_le_bytes());
-                        let _ = f.write_all(&z.im.to_le_bytes());
-                    }
+                    let _ = f.set_tuning(out_rate, rf_hz);
+                    let _ = f.write(iq);
                 }
                 decoder.process(&block, &mut sink);
                 in_flight_done = true;

@@ -3,8 +3,10 @@
 //!
 //! Formats are the ones the SDR world actually hands around: `cs8` (the
 //! HackRF's native signed 8-bit interleaved), `cu8` (the RTL-SDR's), `cs16`
-//! and `cf32` — and two-channel WAV (SDR#, HDSDR, SDRuno, SDR++), whose
-//! header gives the format and rate (see [`crate::wav`]).
+//! and `cf32` — two-channel WAV (SDR#, HDSDR, SDRuno, SDR++), whose
+//! header gives the format and rate (see [`crate::wav`]), and SigMF
+//! recordings, whose metadata gives format, rate and frequency (see
+//! [`crate::sigmf`]).
 
 use std::fs::File;
 use std::io::{BufReader, BufWriter, Read, Seek, SeekFrom, Write};
@@ -77,6 +79,11 @@ pub struct IqFileReader {
     /// Scratch byte buffer, sized to `block_samples * bytes_per_sample`.
     raw: Vec<u8>,
     name: String,
+    /// Bytes in each value to reverse before conversion: 0, or 2 / 4 for a
+    /// big-endian SigMF dataset (`ci16_be`, `cf32_be`).
+    swap: usize,
+    /// Added to `describe()` (a SigMF recording's datatype and captures).
+    note: Option<String>,
 }
 
 impl IqFileReader {
@@ -90,6 +97,35 @@ impl IqFileReader {
         sample_rate: f64,
         block_samples: usize,
     ) -> Result<Self> {
+        // A SigMF recording's metadata wins over the arguments, as a WAV
+        // header does; the samples may be in another file (the pair's
+        // `.sigmf-data`, or inside a `.sigmf` archive).
+        if let Some(s) = crate::sigmf::probe(path)? {
+            let swap = if s.big_endian {
+                match s.format {
+                    SampleFormat::Cs16 => 2,
+                    SampleFormat::Cf32 => 4,
+                    _ => 0,
+                }
+            } else {
+                0
+            };
+            let mut file = File::open(&s.data_file)?;
+            file.seek(SeekFrom::Start(s.data_offset))?;
+            return Ok(IqFileReader {
+                inner: BufReader::with_capacity(1 << 20, file),
+                fmt: s.format,
+                start: s.data_offset,
+                len: Some(s.data_len),
+                pos: 0,
+                sample_rate: s.sample_rate.unwrap_or(sample_rate),
+                center_freq: s.center_freq().unwrap_or(0.0),
+                raw: vec![0u8; block_samples * s.format.bytes_per_sample()],
+                name: display_name(path),
+                swap,
+                note: Some(s.note()),
+            });
+        }
         let wav = crate::wav::probe(path)?;
         let (fmt, sample_rate, start, len, center) = match &wav {
             Some(w) => (
@@ -112,10 +148,9 @@ impl IqFileReader {
             sample_rate,
             center_freq: center,
             raw: vec![0u8; block_samples * fmt.bytes_per_sample()],
-            name: path
-                .file_name()
-                .map(|s| s.to_string_lossy().into_owned())
-                .unwrap_or_else(|| path.display().to_string()),
+            name: display_name(path),
+            swap: 0,
+            note: None,
         })
     }
 
@@ -151,6 +186,12 @@ impl IqSource for IqFileReader {
         self.pos += filled as u64;
         // Drop any trailing partial sample.
         let usable = filled - (filled % self.fmt.bytes_per_sample());
+        if self.swap > 0 {
+            // Big-endian values to little-endian, in place.
+            for v in self.raw[..usable].chunks_exact_mut(self.swap) {
+                v.reverse();
+            }
+        }
         bytes_to_iq(&self.raw[..usable], self.fmt, out);
         Ok(out.len())
     }
@@ -164,8 +205,12 @@ impl IqSource for IqFileReader {
     }
 
     fn describe(&self) -> String {
+        let note = self
+            .note
+            .as_ref()
+            .map_or(String::new(), |n| format!(", {n}"));
         format!(
-            "{} ({:?}, {:.3} MS/s)",
+            "{} ({:?}, {:.3} MS/s{note})",
             self.name,
             self.fmt,
             self.sample_rate / 1e6
@@ -179,23 +224,67 @@ impl IqSource for IqFileReader {
     }
 }
 
+fn display_name(path: &Path) -> String {
+    path.file_name()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| path.display().to_string())
+}
+
 /// Writes interleaved IQ to a file — recording a capture, or the modulator's
-/// output when not transmitting live.
+/// output when not transmitting live. Given a SigMF name (`.sigmf-data`,
+/// `.sigmf-meta` or `.sigmf`), [`IqFileWriter::create_recording`] writes the
+/// pair: samples to `X.sigmf-data`, metadata to `X.sigmf-meta`.
 pub struct IqFileWriter {
     inner: BufWriter<File>,
     fmt: SampleFormat,
     /// A block's bytes, built here and written in one call: a `write_all`
     /// per sample costs several times the conversion itself.
     bytes: Vec<u8>,
+    /// Complex samples written so far.
+    samples: u64,
+    /// The SigMF metadata, for a SigMF recording.
+    sigmf: Option<crate::sigmf::SigmfOut>,
 }
 
 impl IqFileWriter {
+    /// A headerless file of `fmt` (no metadata, whatever the name).
     pub fn create(path: &Path, fmt: SampleFormat) -> Result<Self> {
         Ok(IqFileWriter {
             inner: BufWriter::with_capacity(1 << 20, File::create(path)?),
             fmt,
             bytes: Vec::new(),
+            samples: 0,
+            sigmf: None,
         })
+    }
+
+    /// A recording: SigMF (data and metadata) when `path` has a SigMF
+    /// extension, else a headerless file of `fmt`. A rate or centre of 0
+    /// is "not known yet"; [`IqFileWriter::set_tuning`] gives it later.
+    pub fn create_recording(
+        path: &Path,
+        fmt: SampleFormat,
+        sample_rate: f64,
+        center_hz: f64,
+    ) -> Result<Self> {
+        if !crate::sigmf::is_sigmf_path(path) {
+            return Self::create(path, fmt);
+        }
+        let meta = crate::sigmf::SigmfOut::create(path, fmt, sample_rate, center_hz)?;
+        let mut w = Self::create(&crate::sigmf::data_path(path), fmt)?;
+        w.sigmf = Some(meta);
+        Ok(w)
+    }
+
+    /// The tuning from the next sample on: a SigMF recording notes a new
+    /// rate or centre frequency in its metadata (a new capture for a new
+    /// frequency). Nothing for a headerless file. Cheap when unchanged, so
+    /// call it before every block.
+    pub fn set_tuning(&mut self, sample_rate: f64, center_hz: f64) -> Result<()> {
+        match &mut self.sigmf {
+            Some(m) => m.set_tuning(self.samples, sample_rate, center_hz),
+            None => Ok(()),
+        }
     }
 
     /// Append samples, clamping to the target format's range.
@@ -245,6 +334,7 @@ impl IqFileWriter {
                 }
             }
         }
+        self.samples += samples.len() as u64;
         Ok(())
     }
 

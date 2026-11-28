@@ -1550,3 +1550,47 @@ sound.
   finds an inverted carrier by itself (its card says "Spectrum inverted").
   A decoder that does not would need the samples turned over, which this
   does not do. The view turns back when a VFO without the tick is selected.
+
+## 36. SigMF recordings (2026-11-28, issue 26)
+
+DecLAB reads and writes SigMF v1.x (<https://github.com/sigmf/SigMF>).
+The code is in `crates/declab-io/src/sigmf.rs`. It has its own small JSON
+reader and tar reader, so `declab-io` has no new dependencies.
+
+**Read.** Open one of these files with `--file` or the GUI "Open…" dialog:
+
+- `X.sigmf-meta` or `X.sigmf-data`. DecLAB finds the other file of the pair.
+- `X.sigmf`, a tar archive. DecLAB uses the first `.sigmf-meta` in it and
+  its `.sigmf-data`.
+
+The metadata gives the format, the rate and the centre frequency. These
+values replace the hints in the file name. `--rate` and `--freq` still
+replace the metadata. DecLAB reads these fields:
+
+- `global`: `core:datatype`, `core:sample_rate`, `core:num_channels`,
+  `core:dataset`, `core:trailing_bytes`, `core:metadata_only`.
+- `captures[0]`: `core:frequency`, `core:sample_start`, `core:header_bytes`.
+
+The datatypes are `ci8`, `cu8`, `ci16_le`, `ci16_be`, `cf32_le` and
+`cf32_be`. The reader swaps the bytes of the big-endian types before the
+conversion. DecLAB refuses real-valued types (`rf32_le`, `ri16_le` and
+others), because all decoders need IQ. It also refuses more than one
+channel. A recording with more than one capture tunes to the first
+capture. The source description shows the frequencies of the other
+captures. Samples before the first capture's `core:sample_start` are not
+read.
+
+**Write.** The extension of the record path selects SigMF:
+
+- `--record OUT.sigmf-meta` (or the GUI "● Record" dialog, "SigMF" filter)
+  writes `OUT.sigmf-data` as `ci8` and its `OUT.sigmf-meta`.
+- `--record-channel OUT.sigmf-meta` writes the channel as `cf32_le`, with
+  the channel rate and the channel centre frequency.
+
+The metadata has `core:datatype`, `core:sample_rate`, `core:version`
+"1.2.0", `core:recorder`, `core:hw` and `core:description` ("DecLAB vX"),
+and `core:frequency` and `core:datetime` (ISO 8601 UTC) for each capture.
+A retune during a recording starts a new capture. DecLAB writes the
+metadata file again at each change, so an interrupted recording has
+correct metadata. DecLAB does not write `.sigmf` archives: a tar header
+needs the data size before the data. A record path `OUT.sigmf` writes the pair too.

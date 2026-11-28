@@ -172,6 +172,7 @@ declab run wfm --net tcp://127.0.0.1:7777 --iq int8 --rate 10M --freq 98M --offs
 IQ files are read as cs8, cu8, cs16 or cf32 (from the extension); the
 centre frequency and rate are taken from names like
 `x_98.000MHz_10Msps.cs8`.
+DecLAB also reads and records SigMF (`.sigmf-meta`, `.sigmf-data`, `.sigmf`): see [docs/DESIGN.md](docs/DESIGN.md) section 36.
 
 ## How it fits together
 
