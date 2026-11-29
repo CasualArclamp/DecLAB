@@ -14,6 +14,7 @@
 
 pub mod channel;
 pub mod crc;
+pub mod dvbc;
 pub mod dvbt;
 pub mod modcod;
 

@@ -139,7 +139,7 @@ Shared crates are merged once; standard-specific DSP is copied in with a
 | `declab-mheg` | DecDVB-T's Red Button engine |
 | `declab-audio`, `declab-video` | DecDVB-T's player side; DAB audio decoders from DecDAB |
 | `decdvbt-core`, `-fec`, `-ofdm`, `-rx`, `-ts`, `-mod` | copied from DecDVB-T (`5e9b249`) under their own names (see §11); `decdvbt-dsp` is `declab-dsp` (identical) |
-| `decdvbc` | new (§37): the DVB-C receiver and a test modulator; the outer code is `decdvbt-fec`/`-rx`'s |
+| `decdvbc` | new (§37): a DVB-C receiver and a test modulator; since §38 the `dvbc` plug-in runs DecDVB-T's receiver (`decdvbt-rx::dvbc`), and `decdvbc` is its simulator (`dvbc_make`, `dvbc_sweep`, the plug-in's tests) |
 | `declab-dvbs` | `decsat-dsp`/`-frame`/`-fec`/`-modem` DVB parts, `decsat-gse`, `decsat-ip` |
 | `declab-dab` | `decdab-ofdm`, `-fic`, `-msc`, `-fec`, `-codecs`, `-data`, `decdab-fdk-sys` |
 | `apps/declab-gui`, `apps/declab-cli` | new, built from the three GUIs' parts |
@@ -1678,3 +1678,53 @@ needs the data size before the data. A record path `OUT.sigmf` writes the pair t
 - **Not tested:** no real DVB-C recording exists yet. Not tried: echoes
   and tilt of a real cable network, the phase noise of a real tuner, a
   symbol rate search, annex B and C (J.83 B/C, 6 MHz channels).
+
+## 38. DVB-C from DecDVB-T (2026-11-29)
+
+- **Why.** §37's receiver had only met synthetic signals. On a HackRF's
+  recordings of a live cable network (3 s each) it did not lock at all:
+  its MER stayed near 18 dB. The HackRF's DC spike was most of it (taken
+  off first, the receiver locked), but even then it lost 29 % of the RS
+  blocks where DecDVB-T's receiver (developed on the same network) lost
+  3 %:
+
+  | Recording | §37, raw | §37, DC taken off | DecDVB-T's receiver |
+  |---|---|---|---|
+  | 370 MHz, 64-QAM 6.875 MBd, 20 MS/s | no lock (MER 17.9) | MER 22.5, 29 % lost | MER 23.3, 3.3 % lost |
+  | the same, 10 MS/s | no lock | MER 20.7, 91 % lost | MER 21.4, 60 % lost |
+  | 162 MHz, EuroDOCSIS 6.952 MBd, spectrum inverted, 20 MS/s | no lock | MER 20.7, 71 % lost | MER 23.2, 1.1 % lost |
+
+  (§37's runs were given the symbol rate; DecDVB-T's found it.)
+- **What came over**, from DecDVB-T's `feat/dvb-c` (the crates copied in
+  §11 had no DVB-C): `decdvbt-core::dvbc` (constellations, differential
+  code, pulse), `decdvbt-rx::dvbc` (the receiver: DC removal, a half-band
+  front where the rate allows, Kaiser interpolation to 2 samples a symbol,
+  RRC, AGC with a warm-up, Gardner, a 32-tap T/2 equaliser with 8 taps
+  ahead of the centre, CMA then decisions, a 4th-power carrier start and a
+  PLL; the constellation chosen by the MER above each order's floor; the
+  spectrum's sense; a lock only with RS blocks that correct; `DvbcAuto`
+  finds the symbol rate from the |x|² line within the channel's width),
+  `decdvbt-mod::dvbc` and its `sim` part (DecDVB-T's tests),
+  `declab-dsp::halfband`, the `Scopes::dvbc` field, and in `decdvbt-ts` the
+  NIT's cable delivery descriptor (0x44) and the DOCSIS metadata of PID
+  0x1FFE (`docsis`, network data only, no user data). New files whole;
+  the few changed files by patch (DecLAB's copies of them had not moved).
+  DecDVB-T's tests came too (`dvbc_loopback`, 10) and pass.
+- **The plug-in** (`declab-decoders/src/dvbc.rs`) runs `DvbcAuto`. The
+  symbol rate and the constellation are found unless set (`symbol_rate`
+  "auto" or Hz, `qam`); the spectrum's sense is always found (an old
+  `inversion` setting is let be). The card says which were found. The
+  tests make their signals with `decdvbc`'s simulator, written apart from
+  the receiver: 256-QAM at 6.875 MBd with the spectrum inverted, all three
+  found blind; a wrong rate set does not lock.
+- **Through DecLAB** (`declab run dvbc --file … --card`, the raw
+  recordings): 370 MHz at 20 MS/s MER 23.4 dB, 3.2 % of blocks lost,
+  6.875 MBd and 64-QAM found; at 10 MS/s 21.4 dB and 60 % lost (the
+  HackRF's own filter cuts the channel's edges at 10 MS/s: use 20); 162 MHz
+  6.952 MBd inverted found, 23.2 dB, 1.1 % lost. Live from the HackRF
+  (`--radio hackrf --freq 370e6 --rate 20e6 --gain 1,32,8`): MER 24.1 dB,
+  1.5 % lost. 256-QAM channels did not decode on DecDVB-T's HackRF (its
+  SNR of about 24 dB is 256-QAM's threshold).
+- **Not yet:** DecDVB-T's cable channel raster and band scan, its analogue
+  TV receiver, the DOCSIS view in the GUI's TS window.
+

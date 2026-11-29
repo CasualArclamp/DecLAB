@@ -17,6 +17,7 @@
 //! Hierarchical modulation is not supported yet.
 
 pub mod channel;
+pub mod dvbc;
 pub mod inner;
 pub mod modulator;
 pub mod outer;

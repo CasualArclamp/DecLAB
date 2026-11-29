@@ -43,12 +43,13 @@ decsat-frame = { path = "../decsat-frame" }
 decsat-gse = { path = "../decsat-gse" }
 decsat-ts = { path = "../decsat-ts" }
 decsat-modem = { path = "../decsat-modem" }
-# DVB-C (crates/decdvbc); its outer decoder is DVB-T's.
-decdvbc = { path = "../decdvbc" }
 egui = { workspace = true, optional = true }
 
 [dev-dependencies]
 decdvbt-mod = { path = "../decdvbt-mod" }
+# DVB-C: the receiver is decdvbt-rx's; decdvbc's simulator (written apart
+# from it) makes the test signals and dvbc_make's.
+decdvbc = { path = "../decdvbc" }
 decsat-mod = { path = "../decsat-mod" }
 decsat-core = { path = "../decsat-core" }
 decsat-gse = { path = "../decsat-gse" }

@@ -1,17 +1,21 @@
 // made by CasualArclamp
-//! DVB-C (EN 300 429): the receiver of `crates/decdvbc` as a DecLAB
-//! decoder. Its transport stream goes out as `Sink::ts` and through
-//! `decdvbt_ts::TsAnalyser`, as DVB-T's does, so the services, their
-//! now/next and the player work the same.
+//! DVB-C (EN 300 429): DecDVB-T's cable receiver (`decdvbt_rx::dvbc`,
+//! tried on a live cable network) as a DecLAB decoder. Its transport stream
+//! goes out as `Sink::ts` and through `decdvbt_ts::TsAnalyser`, as DVB-T's
+//! does, so the services, their now/next and the player work the same.
 //!
 //! The decoder takes the radio's own samples (`InputSpec::sample_rate:
-//! None`): the receiver's matched filter resamples to two samples a symbol
-//! itself. The symbol rate must be set (6.900 MBd by default; 6.875, 6.952
-//! and 5.217 MBd are also common in Europe). The constellation is found by
-//! trying 64-QAM and then 256-QAM unless it is set, and the spectrum's
-//! sense is found unless it is set.
+//! None`); the receiver takes them to two samples a symbol itself (a
+//! half-band filter first where the rate allows). Found from the signal
+//! unless set: the symbol rate (the cyclostationary line of |x|² within the
+//! channel's width), the constellation (16 to 256-QAM, by the MER above
+//! each order's floor) and the spectrum's sense. A lock needs Reed-Solomon
+//! blocks that correct. The HackRF's DC spike must be gone first (the
+//! host's front end takes it off); at 10 MS/s the HackRF's own filter cuts
+//! a cable channel's edges, 20 MS/s does not.
 
-use decdvbc::{Config, Order, Receiver, Stage};
+use decdvbt_core::dvbc::Qam as Order;
+use decdvbt_rx::dvbc::{DvbcAuto, DvbcState};
 use decdvbt_ts::TsAnalyser;
 use declab_api::{
     Block, Card, Command, Decoder, DecoderFactory, DecoderInfo, Family, Gauge, InputSpec, Lock,
@@ -24,8 +28,8 @@ use crate::dvbt::ts_services;
 const REPORT_S: f64 = 1.0 / 30.0;
 /// The services list from the TS tables, this often.
 const SERVICES_S: f64 = 1.0;
-/// The symbol rate when none is set: the most common in Europe.
-pub const DEFAULT_SYMBOL_RATE: f64 = 6.9e6;
+/// The common symbol rates, for the panel.
+pub const COMMON_SYMBOL_RATES: [f64; 4] = [6.9e6, 6.875e6, 6.952e6, 5.217e6];
 
 pub struct Factory;
 
@@ -36,7 +40,7 @@ impl DecoderFactory for Factory {
             name: "DVB-C",
             family: Family::Cable,
             standard: "EN 300 429",
-            summary: "Cable TV: 16 to 256-QAM, the constellation and the spectrum's sense found blind",
+            summary: "Cable TV: 16 to 256-QAM; symbol rate, constellation and spectrum found blind",
         }
     }
 
@@ -68,22 +72,19 @@ fn parse_order(v: &str) -> Option<Option<Order>> {
     }
 }
 
-/// The spectrum's sense as the setting spells it: "auto", "normal",
-/// "inverted".
-fn parse_inversion(v: &str) -> Option<Option<bool>> {
-    match v {
-        "auto" => Some(None),
-        "normal" | "off" | "0" => Some(Some(false)),
-        "inverted" | "on" | "1" => Some(Some(true)),
-        _ => None,
+/// A symbol rate as the setting spells it, Hz: "" or "auto" for found.
+fn parse_rate(v: &str) -> Option<Option<f64>> {
+    if v.is_empty() || v == "auto" {
+        Some(None)
+    } else {
+        v.parse::<f64>().ok().filter(|&r| r >= 1e5).map(Some)
     }
 }
 
 struct Dvbc {
-    symbol_rate: f64,
+    symbol_rate: Option<f64>,
     order: Option<Order>,
-    inverted: Option<bool>,
-    rx: Option<Receiver>,
+    rx: Option<DvbcAuto>,
     ts: Vec<u8>,
     analyser: TsAnalyser,
     samples: u64,
@@ -98,9 +99,8 @@ struct Dvbc {
 impl Default for Dvbc {
     fn default() -> Self {
         Dvbc {
-            symbol_rate: DEFAULT_SYMBOL_RATE,
+            symbol_rate: None,
             order: None,
-            inverted: None,
             rx: None,
             ts: Vec::new(),
             analyser: TsAnalyser::default(),
@@ -120,61 +120,54 @@ fn kv(k: &str, v: String) -> (String, String) {
 }
 
 impl Dvbc {
-    fn config(&self) -> Config {
-        Config {
-            sample_rate: self.rate,
-            symbol_rate: self.symbol_rate,
-            order: self.order,
-            inverted: self.inverted,
-        }
-    }
-
     fn report(&mut self, out: &mut Sink) {
         let Some(rx) = &self.rx else { return };
         let s = rx.status();
-        out.lock = match s.stage {
-            Stage::Locked => Lock::Locked,
-            Stage::Decision => Lock::Synced,
-            Stage::Timing | Stage::Blind => Lock::Searching,
+        out.lock = match s.state {
+            DvbcState::Locked => Lock::Locked,
+            DvbcState::Carrier => Lock::Synced,
+            DvbcState::Searching | DvbcState::Equalising => Lock::Searching,
         };
-        let order = s.order.map_or("–", Order::name);
-        let headline = match s.stage {
-            Stage::Timing => "searching".to_string(),
-            Stage::Blind => "opening the eye".to_string(),
-            Stage::Decision => format!("trying {order}"),
-            Stage::Locked => order.to_string(),
+        let order = s.qam.map_or("–", Order::name);
+        let headline = match s.state {
+            DvbcState::Searching => "finding the symbol rate".to_string(),
+            DvbcState::Equalising => "opening the eye".to_string(),
+            DvbcState::Carrier => format!("trying {order}"),
+            DvbcState::Locked => order.to_string(),
         };
-        let decided = matches!(s.stage, Stage::Decision | Stage::Locked);
+        let decided = matches!(s.state, DvbcState::Carrier | DvbcState::Locked);
         let how = |set: bool| if set { "" } else { " (auto)" };
-        let mut details = vec![
-            kv("symbol rate", format!("{:.3} MBd", self.symbol_rate / 1e6)),
-            kv(
-                "constellation",
-                format!("{order}{}", how(self.order.is_some())),
-            ),
-        ];
-        if self.rate < self.symbol_rate * 1.15 {
+        let mut details = Vec::new();
+        if s.symbol_rate > 0.0 {
+            details.push(kv(
+                "symbol rate",
+                format!(
+                    "{:.4} MBd{}",
+                    s.symbol_rate / 1e6,
+                    how(self.symbol_rate.is_some())
+                ),
+            ));
+        }
+        details.push(kv(
+            "constellation",
+            format!("{order}{}", how(self.order.is_some())),
+        ));
+        if s.symbol_rate > 0.0 && self.rate < s.symbol_rate * 1.15 {
             details.push(kv(
                 "sample rate",
                 format!("{:.2} MS/s: too low for this rate", self.rate / 1e6),
             ));
         }
-        if let Some(inv) = s.inverted.or(self.inverted) {
+        if decided {
             details.push(kv(
                 "spectrum",
-                format!(
-                    "{}{}",
-                    if inv { "inverted" } else { "normal" },
-                    how(self.inverted.is_some())
-                ),
+                format!("{} (auto)", if s.inverted { "inverted" } else { "normal" }),
             ));
-        }
-        if decided {
             details.push(kv("MER", format!("{:.1} dB", s.mer_db)));
             details.push(kv("carrier offset", format!("{:+.2} kHz", s.cfo_hz / 1e3)));
+            details.push(kv("clock", format!("{:+.1} ppm", s.sco_ppm)));
         }
-        details.push(kv("clock", format!("{:+.1} ppm", s.clock_ppm)));
-        if s.stage == Stage::Locked {
+        if s.state == DvbcState::Locked {
             let o = &s.outer;
             if let Some(r) = self.stream_mbps {
                 details.push(kv("stream", format!("{r:.2} Mbit/s")));
@@ -191,19 +184,25 @@ impl Dvbc {
             out.measure("MER", f64::from(s.mer_db), "dB");
         }
         out.card = Some(Card {
-            title: format!("DVB-C · {:.3} MBd", self.symbol_rate / 1e6),
+            title: if s.symbol_rate > 0.0 {
+                format!("DVB-C · {:.3} MBd", s.symbol_rate / 1e6)
+            } else {
+                "DVB-C".into()
+            },
             headline,
             gauge: decided.then(|| Gauge {
                 label: "MER".into(),
                 value_db: s.mer_db,
-                need_db: s.order.map(Order::qef_cn_db),
+                need_db: s.qam.map(|q| q.required_es_n0_db() as f32),
                 need_label: "QEF".into(),
                 range: (10.0, 45.0),
             }),
             details,
             text: Vec::new(),
         });
-        out.constellation.extend_from_slice(rx.scope());
+        if let Some(r) = rx.receiver() {
+            out.constellation.extend_from_slice(&r.scope());
+        }
     }
 }
 
@@ -214,11 +213,36 @@ impl Decoder for Dvbc {
             self.rate = rate;
             self.rx = None;
         }
-        let cfg = self.config();
-        let rx = self.rx.get_or_insert_with(|| Receiver::new(cfg));
+        let (symbol_rate, order) = (self.symbol_rate, self.order);
+        // The channel is the block's centre (the host tunes or shifts it there).
+        let rx = self
+            .rx
+            .get_or_insert_with(|| DvbcAuto::new(rate, 0.0, symbol_rate, order));
+        let before = rx.status();
         self.ts.clear();
-        rx.push(block.iq, &mut self.ts);
-        out.log.extend(rx.take_log());
+        rx.push(block.iq);
+        rx.take_ts(&mut self.ts);
+        let now = rx.status();
+        if now.state != before.state {
+            out.log(format!(
+                "{}{}",
+                now.state.name(),
+                if now.state == DvbcState::Locked {
+                    format!(
+                        ": {} at {:.4} MBd{}",
+                        now.qam.map_or("?", Order::name),
+                        now.symbol_rate / 1e6,
+                        if now.inverted {
+                            ", spectrum inverted"
+                        } else {
+                            ""
+                        }
+                    )
+                } else {
+                    String::new()
+                }
+            ));
+        }
         let (packets, _) = self.ts.as_chunks::<188>();
         for p in packets {
             self.analyser.packet(p);
@@ -247,101 +271,59 @@ impl Decoder for Dvbc {
         let value = value.trim();
         match key.as_str() {
             "symbol_rate" => {
-                // Hz; an empty value is the default.
-                let r = if value.is_empty() {
-                    Some(DEFAULT_SYMBOL_RATE)
-                } else {
-                    value.parse::<f64>().ok()
-                };
-                let Some(r) = r.filter(|&r| r >= 1e5) else {
+                // Hz; empty or "auto": found from the signal.
+                let Some(r) = parse_rate(value) else { return };
+                if r == self.symbol_rate {
                     return;
-                };
-                if r != self.symbol_rate {
-                    self.symbol_rate = r;
-                    out.log(format!("symbol rate: {:.3} MBd", r / 1e6));
                 }
+                self.symbol_rate = r;
+                out.log(r.map_or("symbol rate: found from the signal".into(), |r| {
+                    format!("symbol rate: {:.3} MBd", r / 1e6)
+                }));
             }
             "qam" => {
                 let Some(o) = parse_order(value) else { return };
-                if o != self.order {
-                    self.order = o;
-                    out.log(format!(
-                        "constellation: {}",
-                        o.map_or("auto (64, then 256-QAM)", Order::name)
-                    ));
-                }
-            }
-            "inversion" => {
-                let Some(i) = parse_inversion(value) else {
+                if o == self.order {
                     return;
-                };
-                if i != self.inverted {
-                    self.inverted = i;
-                    out.log(format!(
-                        "spectrum: {}",
-                        match i {
-                            None => "auto",
-                            Some(true) => "inverted",
-                            Some(false) => "normal",
-                        }
-                    ));
                 }
+                self.order = o;
+                out.log(format!(
+                    "constellation: {}",
+                    o.map_or("found from the signal", Order::name)
+                ));
             }
+            // (The spectrum's sense is always found: an old "inversion"
+            // setting is let be.)
             _ => return,
         }
         // A new setting: a new receiver, made with the next block.
-        if self
-            .rx
-            .as_ref()
-            .is_some_and(|r| r.config() != self.config())
-        {
-            self.rx = None;
-        }
+        self.rx = None;
     }
 
     fn reset(&mut self) {
         // A retune: the receiver starts again; the TS tables are the new
         // multiplex's. The settings stay.
-        let (symbol_rate, order, inverted) = (self.symbol_rate, self.order, self.inverted);
+        let (symbol_rate, order) = (self.symbol_rate, self.order);
         *self = Dvbc::default();
         self.symbol_rate = symbol_rate;
         self.order = order;
-        self.inverted = inverted;
     }
 }
 
-/// The DVB-C settings panel: symbol rate, constellation, spectrum.
+/// The DVB-C settings panel: symbol rate and constellation, each found
+/// from the signal unless set.
 #[cfg(feature = "ui")]
 mod panel {
-    use decdvbc::Order;
     use declab_api::{Command, Panel};
     use egui::Ui;
 
-    use super::{DEFAULT_SYMBOL_RATE, parse_inversion, parse_order};
+    use super::{COMMON_SYMBOL_RATES, Order, parse_order, parse_rate};
 
-    /// Symbol rates common on European cable networks, kBd.
-    const RATES: [(f64, &str); 4] = [
-        (6900.0, "6900 kBd"),
-        (6875.0, "6875 kBd"),
-        (6952.0, "6952 kBd"),
-        (5217.0, "5217 kBd"),
-    ];
-
+    #[derive(Default)]
     pub struct DvbcPanel {
-        /// kBd, as typed.
+        /// kBd, as typed; empty: found from the signal.
         rate: String,
         order: Option<Order>,
-        inverted: Option<bool>,
-    }
-
-    impl Default for DvbcPanel {
-        fn default() -> Self {
-            DvbcPanel {
-                rate: format!("{}", DEFAULT_SYMBOL_RATE / 1e3),
-                order: None,
-                inverted: None,
-            }
-        }
     }
 
     impl DvbcPanel {
@@ -352,26 +334,18 @@ mod panel {
             }
         }
 
-        /// The symbol rate in Hz for the decoder ("" when not a number: the
-        /// default).
+        /// The symbol rate in Hz for the decoder ("auto" when empty or not
+        /// a number).
         fn rate_hz(&self) -> String {
             self.rate
                 .trim()
                 .parse::<f64>()
-                .map_or(String::new(), |k| format!("{}", k * 1e3))
+                .map_or("auto".into(), |k| format!("{}", k * 1e3))
         }
 
         fn order_value(&self) -> String {
-            self.order.map_or("auto".into(), |o| o.points().to_string())
-        }
-
-        fn inversion_value(&self) -> String {
-            match self.inverted {
-                None => "auto",
-                Some(true) => "inverted",
-                Some(false) => "normal",
-            }
-            .into()
+            self.order
+                .map_or("auto".into(), |o| (1u32 << o.bits()).to_string())
         }
     }
 
@@ -383,14 +357,18 @@ mod panel {
                     .add(
                         egui::TextEdit::singleline(&mut self.rate)
                             .desired_width(80.0)
-                            .hint_text("6900"),
+                            .hint_text("auto"),
                     )
                     .lost_focus();
                 let mut picked = false;
                 ui.menu_button("▾", |ui| {
-                    for (k, name) in RATES {
-                        if ui.button(name).clicked() {
-                            self.rate = format!("{k}");
+                    if ui.button("auto (found)").clicked() {
+                        self.rate.clear();
+                        picked = true;
+                    }
+                    for r in COMMON_SYMBOL_RATES {
+                        if ui.button(format!("{} kBd", r / 1e3)).clicked() {
+                            self.rate = format!("{}", r / 1e3);
                             picked = true;
                         }
                     }
@@ -401,7 +379,7 @@ mod panel {
             });
             ui.add_space(4.0);
             ui.label("Constellation");
-            let label = |o: Option<Order>| o.map_or("auto (64, then 256-QAM)", Order::name);
+            let label = |o: Option<Order>| o.map_or("auto (found)", Order::name);
             let before = self.order;
             egui::ComboBox::from_id_salt("dvbc_qam")
                 .selected_text(label(self.order))
@@ -416,43 +394,24 @@ mod panel {
                 commands.push(Self::set("qam", self.order_value()));
             }
             ui.add_space(4.0);
-            ui.label("Spectrum");
-            let label = |i: Option<bool>| match i {
-                None => "auto",
-                Some(false) => "normal",
-                Some(true) => "inverted",
-            };
-            let before = self.inverted;
-            egui::ComboBox::from_id_salt("dvbc_inv")
-                .selected_text(label(self.inverted))
-                .width(220.0)
-                .show_ui(ui, |ui| {
-                    for i in [None, Some(false), Some(true)] {
-                        ui.selectable_value(&mut self.inverted, i, label(i));
-                    }
-                });
-            if self.inverted != before {
-                commands.push(Self::set("inversion", self.inversion_value()));
-            }
+            ui.label(egui::RichText::new("The spectrum's sense is always found.").weak());
         }
 
         fn settings(&self) -> Vec<Command> {
             vec![
                 Self::set("symbol_rate", self.rate_hz()),
                 Self::set("qam", self.order_value()),
-                Self::set("inversion", self.inversion_value()),
             ]
         }
 
         fn restore(&mut self, key: &str, value: &str) {
             match key {
                 "symbol_rate" => {
-                    if let Ok(hz) = value.parse::<f64>() {
-                        self.rate = format!("{}", hz / 1e3);
-                    }
+                    self.rate = parse_rate(value)
+                        .flatten()
+                        .map_or(String::new(), |hz| format!("{}", hz / 1e3));
                 }
                 "qam" => self.order = parse_order(value).flatten(),
-                "inversion" => self.inverted = parse_inversion(value).flatten(),
                 _ => {}
             }
         }
@@ -462,8 +421,10 @@ mod panel {
 #[cfg(test)]
 mod tests {
     //! The decoder end to end on a simulated channel, fed as the host feeds
-    //! it from a file.
+    //! it from a file. The signals are `decdvbc`'s simulator's: a modulator
+    //! written apart from the receiver's own (DecDVB-T's).
     use super::*;
+    use decdvbc::Order as SimOrder;
     use decdvbc::sim::{SimOptions, generate};
     use decdvbt_mod::ts::TestStream;
     use declab_api::Tuning;
@@ -511,33 +472,40 @@ mod tests {
     }
 
     #[test]
-    fn decodes_256qam_at_another_symbol_rate() {
+    fn finds_rate_constellation_and_sense_blind() {
         let opts = SimOptions {
-            order: Order::Qam256,
+            order: SimOrder::Qam256,
             symbol_rate: 6.875e6,
             cn_db: Some(36.0),
             cfo_hz: 30_000.0,
             clock_ppm: 15.0,
-            seconds: 0.5,
+            inverted: true,
+            seconds: 1.0,
             ..SimOptions::default()
         };
-        let (lock, packets, card) = run(&opts, &[("symbol_rate", "6875000")]);
+        let (lock, packets, card) = run(&opts, &[]);
         assert_eq!(lock, Lock::Locked);
         assert!(packets > 8000, "{packets} packets");
         let card = card.unwrap();
         assert_eq!(card.headline, "256-QAM");
+        assert!(card.title.contains("6.875"), "{}", card.title);
+        assert!(
+            card.details
+                .iter()
+                .any(|(k, v)| k == "spectrum" && v.starts_with("inverted"))
+        );
     }
 
     #[test]
-    fn the_wrong_symbol_rate_does_not_lock() {
+    fn the_wrong_symbol_rate_set_does_not_lock() {
         let opts = SimOptions {
-            order: Order::Qam64,
+            order: SimOrder::Qam64,
             symbol_rate: 5.217e6,
             cn_db: Some(36.0),
             seconds: 0.3,
             ..SimOptions::default()
         };
-        let (lock, packets, _) = run(&opts, &[]);
+        let (lock, packets, _) = run(&opts, &[("symbol_rate", "6900000")]);
         assert_ne!(lock, Lock::Locked);
         assert_eq!(packets, 0);
     }
@@ -547,7 +515,9 @@ mod tests {
         assert_eq!(parse_order("auto"), Some(None));
         assert_eq!(parse_order("128"), Some(Some(Order::Qam128)));
         assert_eq!(parse_order("100"), None);
-        assert_eq!(parse_inversion("inverted"), Some(Some(true)));
-        assert_eq!(parse_inversion("x"), None);
+        assert_eq!(parse_rate(""), Some(None));
+        assert_eq!(parse_rate("auto"), Some(None));
+        assert_eq!(parse_rate("6875000"), Some(Some(6.875e6)));
+        assert_eq!(parse_rate("x"), None);
     }
 }
