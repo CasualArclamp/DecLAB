@@ -652,6 +652,7 @@ dependencies = [
 name = "decdvbt-rx"
 version = "0.5.0"
 dependencies = [
+ "anyhow",
  "decdvbt-core",
  "decdvbt-fec",
  "decdvbt-mod",

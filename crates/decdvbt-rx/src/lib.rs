@@ -17,6 +17,7 @@ pub mod capacity;
 pub mod chest;
 pub mod delay_doppler;
 pub mod demap;
+pub mod dvbc;
 pub mod interp;
 pub mod lock;
 pub mod mobile;

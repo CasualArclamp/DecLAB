@@ -14,6 +14,7 @@
 
 pub mod backlog;
 pub mod biop;
+pub mod docsis;
 pub mod dsmcc;
 pub mod epg;
 pub mod huffman;

@@ -18,7 +18,7 @@ in Rust, all from one portable `.exe`.
 | | Modes |
 |---|---|
 | 🛰️ **Satellite** | DVB-S, DVB-S2 and DVB-S2X (found blind, ACM): transport streams with the same services list, player and guide, and GSE as IP datagrams to a PCAP |
-| 🔌 **Cable TV** | DVB-C, 16 to 256-QAM (64 and 256-QAM found blind), with the same services list and player as DVB-T ([details](docs/DESIGN.md#37-dvb-c-2026-11-28-issue-29)) |
+| 🔌 **Cable TV** | DVB-C, 16 to 256-QAM: symbol rate, constellation and spectrum found blind; tried on a live cable network; the same services list and player as DVB-T ([details](docs/DESIGN.md#38-dvb-c-from-decdvb-t-2026-11-29)) |
 | 📺 **Terrestrial TV** | DVB-T and DVB-T2 (found blind), with the programme guide, Red Button and transport-stream out |
 | 📻 **Digital radio** | DAB and DAB+, with station text (DLS) and slideshows |
 | 〰️ **Analog** | FM with RDS, NFM, AM, USB, LSB, DSB and CW; squelch by level, SNR or noise |
