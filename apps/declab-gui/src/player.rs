@@ -21,7 +21,7 @@ use eframe::egui::{
     Ui, pos2, vec2,
 };
 
-use crate::prefs;
+use crate::{prefs, tv_info};
 use crate::redbutton::RedButton;
 use crate::services::Kind;
 
@@ -396,6 +396,11 @@ impl TvWindow {
                         .trailing_fill(true),
                 )
                 .on_hover_text("This window's volume; remembered");
+            ui.label(
+                RichText::new(format!("{:.0} %", self.volume * 100.0))
+                    .small()
+                    .weak(),
+            );
             if slider.changed()
                 && let Some(p) = &self.player
             {
@@ -539,51 +544,22 @@ impl TvWindow {
         }
     }
 
-    /// What ffmpeg says the streams are, and how playing goes.
+    /// What ffmpeg says the streams are, as DecSAT's player shows them: a
+    /// box per stream with its codec in its own colour, then the counters.
     fn details(&self, ui: &mut Ui) {
         let Some(p) = &self.player else { return };
         let st = p.status();
-        // The streams ffmpeg found; the ones with nothing it can decode (data
-        // carousels of a red button service) are not worth a line.
-        for (pid, d) in &st.streams {
-            if d.starts_with("Unknown") || d.starts_with("Data:") {
-                continue;
-            }
-            let pid = pid.map_or(String::new(), |p| format!("{p:#06x}  "));
-            ui.label(RichText::new(format!("{pid}{d}")).small().weak());
-        }
-        let mut bits = Vec::new();
-        if self.picture {
-            bits.push(format!(
-                "{} pictures shown, {} dropped",
-                st.frames_shown, st.frames_dropped
-            ));
-        }
-        if st.frames_skipped > 0 {
-            bits.push(format!("{} skipped to catch up", st.frames_skipped));
-        }
-        if self.tap_dropped > 0 {
-            bits.push(format!(
-                "{} packets lost before the player (it fell behind)",
-                self.tap_dropped
-            ));
-        }
-        if let Some(a) = &st.audio {
-            bits.push(format!("sound buffered {} ms", a.buffer_ms));
-            if a.underruns > 0 {
-                bits.push(format!("{} underruns", a.underruns));
-            }
-        }
-        if st.errors > 0 {
-            bits.push(format!("{} decoder complaints", st.errors));
-        }
-        if st.starts > 1 {
-            bits.push(format!("ffmpeg started {} times", st.starts));
-        }
-        ui.label(RichText::new(bits.join("  ·  ")).small());
-        if let Some(e) = &st.last_error {
-            ui.label(RichText::new(format!("last: {e}")).small().weak());
-        }
+        let size = self.texture.as_ref().filter(|_| self.picture).map(|t| t.size());
+        // The streams with nothing ffmpeg can decode (data carousels of a red
+        // button service) are not worth a box.
+        let streams: Vec<_> = st
+            .streams
+            .iter()
+            .filter(|(_, d)| !d.starts_with("Unknown") && !d.starts_with("Data:"))
+            .map(|(pid, d)| tv_info::parse_stream(*pid, d, size))
+            .collect();
+        ui.add_space(4.0);
+        tv_info::show(ui, &st, &streams, self.tap_dropped);
     }
 }
 

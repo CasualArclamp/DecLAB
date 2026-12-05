@@ -98,8 +98,9 @@ fn default_table(b: &[u8]) -> String {
 /// UCS-2, big-endian. The control codes are 0xE080..=0xE09F.
 fn ucs2(b: &[u8]) -> String {
     let mut s = String::with_capacity(b.len() / 2);
-    for p in b.chunks_exact(2) {
-        let u = u16::from_be_bytes([p[0], p[1]]);
+    // `as_chunks` cuts the bytes into [u8; 2] pairs (an odd last byte is left).
+    for &p in b.as_chunks::<2>().0 {
+        let u = u16::from_be_bytes(p);
         match u {
             0xE080..=0xE09F => control((u & 0xFF) as u8, &mut s),
             _ => s.push(char::from_u32(u32::from(u)).unwrap_or('\u{FFFD}')),
