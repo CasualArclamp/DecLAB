@@ -18,6 +18,8 @@
 
 pub mod backlog;
 pub mod biss;
+pub mod charset;
+mod charset_tables;
 pub mod csa;
 pub mod deframe;
 pub mod mpe;

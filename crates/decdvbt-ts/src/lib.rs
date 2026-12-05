@@ -14,6 +14,8 @@
 
 pub mod backlog;
 pub mod biop;
+pub mod charset;
+mod charset_tables;
 pub mod dsmcc;
 pub mod epg;
 pub mod huffman;
