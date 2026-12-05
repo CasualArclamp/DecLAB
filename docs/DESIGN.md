@@ -1678,3 +1678,40 @@ needs the data size before the data. A record path `OUT.sigmf` writes the pair t
 - **Not tested:** no real DVB-C recording exists yet. Not tried: echoes
   and tilt of a real cable network, the phase noise of a real tuner, a
   symbol rate search, annex B and C (J.83 B/C, 6 MHz channels).
+
+## 38. DVB text tables; the player's codec labels (2026-12-05, issue 34)
+
+**DVB text.** EN 300 468 Annex A lets the first byte of a text field select
+its character table. Until now DecLAB read UTF-8 (0x15) and read all other
+tables as Latin-1. Ukrainian DVB-T2 sends its service names in ISO/IEC
+8859-5 (selector 0x01), so they showed as mojibake. `charset.rs` in
+`decdvbt-ts` and `decsat-ts` now reads these tables:
+
+| First byte | Table |
+|---|---|
+| 0x20 and up | Figure A.1 (ISO/IEC 6937 with the euro sign), diacritics composed |
+| 0x01 to 0x0B | ISO/IEC 8859-5 to 8859-15 |
+| 0x10 0x00 nn | ISO/IEC 8859-nn |
+| 0x11 | UCS-2, big-endian |
+| 0x15 | UTF-8 |
+
+KS X 1001, GB 2312 and Big5 (0x12 to 0x14) are not supported. Their
+ASCII stays readable. `charset_tables.rs` is generated from Python's codecs.
+The line break 0x8A becomes a space. The emphasis codes are dropped.
+
+**Codec labels.** The player window shows each stream as DecSAT's player
+does (`tv_info.rs`, from DecSAT): an outlined box with the codec in its own
+colour, then the profile, size, rate, channels and chroma. A line of
+counters follows (smooth or glitches, pictures shown and dropped, sound
+buffer). The player's other functions (subtitles, Red Button, radio view)
+stay as they were.
+
+Check on screen: make a service with a Cyrillic name, carry it on
+simulated DVB-C, and play it:
+
+```bash
+ffmpeg -f lavfi -i testsrc2=size=1280x720:rate=50 -f lavfi -i sine=frequency=440:sample_rate=48000 -t 20 -map 0 -map 1 -c:v libx264 -c:a aac -f mpegts -muxrate 50870588 -mpegts_service_id 1201 -metadata service_name=XXXXXXXXXXXXXXXX out/one.ts
+# then replace the 16 X in the SDT with 0x01 + "Перший канал HD" in ISO 8859-5 and set the section CRC
+cargo run --release -p declab-decoders --example dvbc_make -- out/sim_dvbc_tv.cs8 256 40 18 30000 5 10e6 6.9e6 out/one.ts
+cargo run --release -p declab-gui -- out/sim_dvbc_tv.cs8 --rate 10M --decoder dvbc --chan 0 --play 1201 --screenshot out/x.png --after 15
+```

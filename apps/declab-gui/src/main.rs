@@ -43,6 +43,7 @@ mod sim;
 mod ts_viewer;
 mod vfo;
 mod tv;
+mod tv_info;
 mod waterfall;
 mod wheel;
 

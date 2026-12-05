@@ -772,20 +772,10 @@ fn mjd_utc(b: &[u8], seconds: bool) -> String {
 }
 
 /// DVB text (EN 300 468 Annex A) as a Rust string: a leading byte below 0x20
-/// selects a character table — read UTF-8 (0x15) as such, anything else as
-/// Latin-1 — and control codes are dropped.
+/// selects a character table (see [`crate::charset`]), and control codes
+/// are dropped.
 pub fn dvb_text(b: &[u8]) -> String {
-    let (utf8, body) = match b.first() {
-        Some(0x15) => (true, &b[1..]),
-        Some(0x10) if b.len() >= 3 => (false, &b[3..]),
-        Some(&c) if c < 0x20 => (false, &b[1..]),
-        _ => (false, b),
-    };
-    let s: String = if utf8 {
-        String::from_utf8_lossy(body).into_owned()
-    } else {
-        body.iter().map(|&c| c as char).collect()
-    };
+    let s = crate::charset::decode(b);
     s.chars()
         .filter(|c| !c.is_control() && !('\u{80}'..='\u{9F}').contains(c))
         .collect::<String>()
