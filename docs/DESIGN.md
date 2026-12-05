@@ -1679,7 +1679,7 @@ needs the data size before the data. A record path `OUT.sigmf` writes the pair t
   and tilt of a real cable network, the phase noise of a real tuner, a
   symbol rate search, annex B and C (J.83 B/C, 6 MHz channels).
 
-## 38. DVB text tables; the player's codec labels (2026-12-05, issue 34)
+## 39. DVB text tables; the player's codec labels (2026-12-05, issue 34)
 
 **DVB text.** EN 300 468 Annex A lets the first byte of a text field select
 its character table. Until now DecLAB read UTF-8 (0x15) and read all other
