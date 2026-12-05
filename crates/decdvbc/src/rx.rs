@@ -64,6 +64,8 @@ const CARRIER_BN: f64 = 3e-3;
 /// The Gardner detector's slope near lock, per symbol of timing error, at
 /// unit power (measured with roll-off 0.15: the test `gardner_slope`).
 const GARDNER_SLOPE: f64 = 0.45;
+/// The DC estimate's time constant, seconds.
+const DC_SECONDS: f64 = 0.02;
 /// Scope points kept (every other symbol).
 const SCOPE: usize = 4096;
 
@@ -180,6 +182,8 @@ pub struct Receiver {
     /// filter sum is then two plain dot products, which vectorise).
     hist_re: Vec<f32>,
     hist_im: Vec<f32>,
+    /// The input's DC (the radio's spike), once a block has been seen.
+    dc: Option<Iq>,
     /// The next output's place in the input kept, samples.
     t: f64,
     /// Input samples between outputs (half a symbol), as set.
@@ -241,6 +245,7 @@ impl Receiver {
             mf,
             hist_re: Vec::new(),
             hist_im: Vec::new(),
+            dc: None,
             step: sps_in / 2.0,
             on_next: true,
             pow: 0.0,
@@ -335,8 +340,22 @@ impl Receiver {
 
     /// Take samples; whole transport packets (188 bytes each) go to `ts`.
     pub fn push(&mut self, x: &[Iq], ts: &mut Vec<u8>) {
-        self.hist_re.extend(x.iter().map(|s| s.re));
-        self.hist_im.extend(x.iter().map(|s| s.im));
+        // The radio's DC spike (a HackRF's is strong) is a line in the
+        // middle of the channel that the CMA cannot open the eye through:
+        // the block's mean, smoothed over DC_SECONDS, is taken off. The
+        // notch it makes is a few hundred hertz wide.
+        if !x.is_empty() {
+            let mean = x.iter().sum::<Iq>() / x.len() as f32;
+            let k = 1.0 - (-(x.len() as f64) / (DC_SECONDS * self.cfg.sample_rate)).exp();
+            self.dc = match self.dc {
+                None => mean,
+                Some(dc) => dc + (mean - dc) * k as f32,
+            }
+            .into();
+        }
+        let dc = self.dc.unwrap_or_default();
+        self.hist_re.extend(x.iter().map(|s| s.re - dc.re));
+        self.hist_im.extend(x.iter().map(|s| s.im - dc.im));
         let n = self.mf.n;
         let lead = n / 2 - 1;
         loop {
@@ -730,6 +749,31 @@ mod tests {
             assert!(good > 1000, "{order:?}: {good} good packets");
             assert_eq!(bad, 0, "{order:?}");
         }
+    }
+
+    #[test]
+    fn a_dc_spike_is_removed() {
+        // A HackRF's DC spike, 3 dB above the whole channel's power, with the
+        // carrier 20 kHz from it (PR 33's recordings had one).
+        let opts = SimOptions {
+            order: Order::Qam256,
+            cn_db: Some(36.0),
+            cfo_hz: 20_000.0,
+            seconds: 0.5,
+            ..SimOptions::default()
+        };
+        let mut x = signal(&opts);
+        let rms = (x.iter().map(|s| s.norm_sqr()).sum::<f32>() / x.len() as f32).sqrt();
+        let dc = Iq::new(1.0, 0.6) * (rms * 1.41 / 1.166);
+        for s in &mut x {
+            *s += dc;
+        }
+        let (rx, good, bad) = decode(&x, cfg(&opts));
+        let s = rx.status();
+        assert_eq!(s.stage, Stage::Locked, "{s:?}");
+        assert_eq!(s.order, Some(Order::Qam256));
+        assert!(good > 5000, "{good} good packets");
+        assert_eq!(bad, 0);
     }
 
     #[test]

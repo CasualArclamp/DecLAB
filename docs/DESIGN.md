@@ -1715,3 +1715,18 @@ ffmpeg -f lavfi -i testsrc2=size=1280x720:rate=50 -f lavfi -i sine=frequency=440
 cargo run --release -p declab-decoders --example dvbc_make -- out/sim_dvbc_tv.cs8 256 40 18 30000 5 10e6 6.9e6 out/one.ts
 cargo run --release -p declab-gui -- out/sim_dvbc_tv.cs8 --rate 10M --decoder dvbc --chan 0 --play 1201 --screenshot out/x.png --after 15
 ```
+
+## 40. DVB-C: the radio's DC spike removed (2026-12-05, issue 29)
+
+PR 33 found that a HackRF's DC spike stops the `decdvbc` receiver from
+locking: the CMA cannot open the eye through a strong line in the middle
+of the channel. `Receiver::push` now takes the mean of each block off,
+smoothed with a 20 ms time constant. The notch is a few hundred hertz wide.
+
+- Test `a_dc_spike_is_removed`: 256-QAM, a spike 3 dB above the channel's
+  power. Before: no lock. After: locked, no packets lost.
+- The Airspy recording at 402 MHz: 34,420 RS blocks lost before, 34,407
+  after (no change). The `dvbc_sweep` thresholds do not change.
+
+PR 33's receiver (`decdvbt-rx::dvbc`) on the same 402 MHz recording gave
+117,121 TS packets in 49 s. `decdvbc` gave 629,784.
