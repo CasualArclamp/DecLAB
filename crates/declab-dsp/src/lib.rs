@@ -17,6 +17,6 @@ pub mod resample;
 
 pub use agc::Agc;
 pub use dc::DcBlocker;
-pub use ddc::{Ddc, lowpass};
+pub use ddc::{Ddc, Decimator, lowpass};
 pub use fir::Fir;
 pub use resample::Resampler;

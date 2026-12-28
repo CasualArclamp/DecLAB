@@ -45,6 +45,11 @@ pub struct AutoReceiver {
     t: Option<Receiver>,
     t2: Option<T2Receiver>,
     standard: Standard,
+    /// A DVB-T lock whose TPS has been read. Until then it may be a DVB-T2
+    /// signal's (its pilots carry the same PRBS, and a 2k one with a guard of
+    /// 1/32 passed for DVB-T for 200 symbols, 4 s at 250 kHz), so the T2
+    /// receiver goes on looking.
+    t_proven: bool,
     bandwidth: Bandwidth,
     /// What a status of a receiver that is not there reads.
     idle_t: ReceiverStatus,
@@ -73,6 +78,7 @@ impl AutoReceiver {
             t,
             t2,
             standard: Standard::Searching,
+            t_proven: false,
             bandwidth,
             idle_t: ReceiverStatus::default(),
             idle_t2: T2Status {
@@ -263,9 +269,7 @@ impl AutoReceiver {
                 // whose L1 is read.
                 if self.dvbt().tracking {
                     self.standard = Standard::Dvbt;
-                    if let Some(t2) = &mut self.t2 {
-                        t2.reset();
-                    }
+                    self.t_proven = false;
                 } else if self.dvbt2().tracking {
                     self.standard = Standard::Dvbt2;
                     if let Some(t) = &mut self.t {
@@ -276,6 +280,24 @@ impl AutoReceiver {
             Standard::Dvbt => {
                 if let Some(t) = &mut self.t {
                     t.push(block, abs_start);
+                }
+                if !self.t_proven {
+                    if self.dvbt().tps_synced {
+                        self.t_proven = true;
+                        if let Some(t2) = &mut self.t2 {
+                            t2.reset();
+                        }
+                    } else if let Some(t2) = &mut self.t2 {
+                        t2.push(block, abs_start);
+                        // L1 read, under its CRC: this is T2.
+                        if t2.status().tracking {
+                            self.standard = Standard::Dvbt2;
+                            if let Some(t) = &mut self.t {
+                                t.reset();
+                            }
+                            return;
+                        }
+                    }
                 }
                 if !self.dvbt().tracking {
                     self.standard = Standard::Searching;

@@ -170,10 +170,19 @@ impl Alpha {
 /// - **1 MHz** is not in either standard: DVB-T with every clock of the 8 MHz
 ///   mode divided by 8 (T = 7/8 µs, 8/7 MS/s, about 0.95 MHz occupied), the
 ///   way narrowband amateur DATV runs it. DVB-T only.
+/// - **125, 250, 333 and 500 kHz** are amateur DATV's, in neither standard:
+///   DVB-T and DVB-T2 with a sample rate of 8/7 times the width, the rule of
+///   every width above but 1.7 MHz. It is what the BATC Portsdown's
+///   `dvb_t_stack` (G4GUO) and `dvb_t2_stack` (G8YTZ) send; their 333 is
+///   333 000 Hz, not a third of a megahertz.
 /// - **1.7 MHz** is DVB-T2's narrow channel (T = 71/131 µs, 1.845 MS/s; the
 ///   delivery descriptor calls it 1.712 MHz). DVB-T2 only.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Bandwidth {
+    Khz125,
+    Khz250,
+    Khz333,
+    Khz500,
     Mhz1,
     Mhz1_7,
     Mhz5,
@@ -184,7 +193,11 @@ pub enum Bandwidth {
 
 impl Bandwidth {
     /// Every width, narrowest first.
-    pub const ALL: [Bandwidth; 6] = [
+    pub const ALL: [Bandwidth; 10] = [
+        Bandwidth::Khz125,
+        Bandwidth::Khz250,
+        Bandwidth::Khz333,
+        Bandwidth::Khz500,
         Bandwidth::Mhz1,
         Bandwidth::Mhz1_7,
         Bandwidth::Mhz5,
@@ -196,6 +209,10 @@ impl Bandwidth {
     /// The nominal width, MHz (what C/N is measured against).
     pub fn mhz(self) -> f64 {
         match self {
+            Bandwidth::Khz125 => 0.125,
+            Bandwidth::Khz250 => 0.25,
+            Bandwidth::Khz333 => 0.333,
+            Bandwidth::Khz500 => 0.5,
             Bandwidth::Mhz1 => 1.0,
             Bandwidth::Mhz1_7 => 1.7,
             Bandwidth::Mhz5 => 5.0,
@@ -208,6 +225,10 @@ impl Bandwidth {
     /// "1.7 MHz".
     pub fn name(self) -> &'static str {
         match self {
+            Bandwidth::Khz125 => "125 kHz",
+            Bandwidth::Khz250 => "250 kHz",
+            Bandwidth::Khz333 => "333 kHz",
+            Bandwidth::Khz500 => "500 kHz",
             Bandwidth::Mhz1 => "1 MHz",
             Bandwidth::Mhz1_7 => "1.7 MHz",
             Bandwidth::Mhz5 => "5 MHz",
@@ -217,9 +238,13 @@ impl Bandwidth {
         }
     }
 
-    /// As a mode string spells it: "1mhz", "1.7mhz", "8mhz".
+    /// As a mode string spells it: "125khz", "1mhz", "1.7mhz", "8mhz".
     pub fn token(self) -> &'static str {
         match self {
+            Bandwidth::Khz125 => "125khz",
+            Bandwidth::Khz250 => "250khz",
+            Bandwidth::Khz333 => "333khz",
+            Bandwidth::Khz500 => "500khz",
             Bandwidth::Mhz1 => "1mhz",
             Bandwidth::Mhz1_7 => "1.7mhz",
             Bandwidth::Mhz5 => "5mhz",
@@ -229,11 +254,25 @@ impl Bandwidth {
         }
     }
 
-    /// Read a width as typed: "1.7", "1.7mhz", "8 MHz" (1.712 is 1.7).
+    /// Read a width as typed: "1.7", "1.7mhz", "8 MHz" (1.712 is 1.7),
+    /// "250khz", "0.25".
     pub fn parse(s: &str) -> Option<Bandwidth> {
         let t = s.trim().to_ascii_lowercase().replace(' ', "");
+        if let Some(k) = t.strip_suffix("khz") {
+            return Some(match k {
+                "125" => Bandwidth::Khz125,
+                "250" => Bandwidth::Khz250,
+                "333" => Bandwidth::Khz333,
+                "500" => Bandwidth::Khz500,
+                _ => return None,
+            });
+        }
         let t = t.strip_suffix("mhz").unwrap_or(&t);
         Some(match t {
+            "0.125" => Bandwidth::Khz125,
+            "0.25" => Bandwidth::Khz250,
+            "0.333" => Bandwidth::Khz333,
+            "0.5" => Bandwidth::Khz500,
             "1" => Bandwidth::Mhz1,
             "1.7" | "1.712" => Bandwidth::Mhz1_7,
             "5" => Bandwidth::Mhz5,
@@ -250,7 +289,8 @@ impl Bandwidth {
         self != Bandwidth::Mhz1_7
     }
 
-    /// Whether DVB-T2 is (EN 302 755 Table 66; 1 MHz is not).
+    /// Whether DVB-T2 is (EN 302 755 Table 66, and the amateur widths under
+    /// 1 MHz; 1 MHz is not).
     pub fn t2(self) -> bool {
         self != Bandwidth::Mhz1
     }
@@ -258,12 +298,16 @@ impl Bandwidth {
     /// The narrow widths, whose native rate is under the HackRF's lowest
     /// sample rate (2 MS/s): they need a resampler to reach the radio.
     pub fn narrow(self) -> bool {
-        matches!(self, Bandwidth::Mhz1 | Bandwidth::Mhz1_7)
+        self.mhz() < 2.0
     }
 
     /// The elementary period T, seconds.
     pub fn t_s(self) -> f64 {
         match self {
+            // 8/7 of the width, as for 5 to 8 MHz.
+            Bandwidth::Khz125 | Bandwidth::Khz250 | Bandwidth::Khz333 | Bandwidth::Khz500 => {
+                7.0 / 8.0 / self.mhz() * 1e-6
+            }
             // 7/64 µs × 8: the 8 MHz mode's clock divided by 8.
             Bandwidth::Mhz1 => 7.0 / 8.0 * 1e-6,
             // EN 302 755 Table 66.
@@ -295,7 +339,7 @@ impl Bandwidth {
             Bandwidth::Mhz6 => Some(2),
             Bandwidth::Mhz5 => Some(3),
             Bandwidth::Mhz1 => Some(7),
-            Bandwidth::Mhz1_7 => None,
+            Bandwidth::Khz125 | Bandwidth::Khz250 | Bandwidth::Khz333 | Bandwidth::Khz500 | Bandwidth::Mhz1_7 => None,
         }
     }
 
@@ -315,7 +359,7 @@ impl Bandwidth {
             Bandwidth::Mhz6 => Some(2),
             Bandwidth::Mhz5 => Some(3),
             Bandwidth::Mhz1_7 => Some(5),
-            Bandwidth::Mhz1 => None,
+            Bandwidth::Khz125 | Bandwidth::Khz250 | Bandwidth::Khz333 | Bandwidth::Khz500 | Bandwidth::Mhz1 => None,
         }
     }
 
@@ -401,7 +445,7 @@ impl Mode {
             match p {
                 "2k" => mode.fft = FftSize::K2,
                 "8k" => mode.fft = FftSize::K8,
-                b if b.ends_with("mhz") => {
+                b if b.ends_with("mhz") || b.ends_with("khz") => {
                     mode.bandwidth = Bandwidth::parse(b)
                         .filter(|b| b.dvbt())
                         .ok_or(format!("not a DVB-T bandwidth: {b}"))?
@@ -556,6 +600,16 @@ mod tests {
         }
         assert_eq!(Bandwidth::parse("1.712"), Some(Bandwidth::Mhz1_7));
         assert!(Bandwidth::Mhz1.dvbt() && !Bandwidth::Mhz1.t2());
+        // The amateur widths: 8/7 of the width (Portsdown's dvb_t.cpp).
+        for (b, hz) in [
+            (Bandwidth::Khz125, 142_857.14),
+            (Bandwidth::Khz250, 285_714.29),
+            (Bandwidth::Khz333, 380_571.43),
+            (Bandwidth::Khz500, 571_428.57),
+        ] {
+            assert!((b.sample_rate_hz() - hz).abs() < 0.01, "{b}");
+            assert!(b.dvbt() && b.t2() && b.narrow());
+        }
         assert!(!Bandwidth::Mhz1_7.dvbt() && Bandwidth::Mhz1_7.t2());
         // 5 MHz: T = 7/40 µs, 40/7 MS/s, in both standards.
         assert!((Bandwidth::Mhz5.sample_rate_hz() - 40e6 / 7.0).abs() < 1e-6);

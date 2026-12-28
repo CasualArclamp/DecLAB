@@ -721,6 +721,7 @@ dependencies = [
  "decdab-ofdm",
  "decdvbc",
  "decdvbt-core",
+ "decdvbt-fec",
  "decdvbt-mod",
  "decdvbt-ofdm",
  "decdvbt-rx",

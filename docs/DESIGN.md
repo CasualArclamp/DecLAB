@@ -1730,3 +1730,58 @@ smoothed with a 20 ms time constant. The notch is a few hundred hertz wide.
 
 PR 33's receiver (`decdvbt-rx::dvbc`) on the same 402 MHz recording gave
 117,121 TS packets in 49 s. `decdvbc` gave 629,784.
+
+## 41. Narrow-band DVB-T and DVB-T2 (2026-12-28, issues 41 and 42)
+
+The DVB-T/T2 decoder receives the amateur widths: 125, 250, 333 and 500 kHz.
+Set the width in the decoder's settings, or with `--set bandwidth=250khz`.
+The automatic search does not try these widths.
+
+**Clock.** The sample rate is 8/7 of the width, as for 5 to 8 MHz. The BATC
+Portsdown transmitters use this rule (`dvb_t_stack`, `dvb_t2_stack`). Their
+333 kHz is 333 000 Hz. A transmitter that uses 333 333 Hz is 1000 ppm away,
+and it does not decode.
+
+| Width | Sample rate | Carrier spacing, 2k |
+|---|---|---|
+| 500 kHz | 571 429 S/s | 279 Hz |
+| 333 kHz | 380 571 S/s | 186 Hz |
+| 250 kHz | 285 714 S/s | 140 Hz |
+| 125 kHz | 142 857 S/s | 70 Hz |
+
+**Channel width from the decoder.** `Sink::channel_width_hz` lets a decoder
+ask the host for a different channel. The host cuts the channel to that
+width, and the band shows it. A narrow width asks for 1.25 times the sample
+rate.
+
+**Channel filter.** The receivers interpolate to the signal's rate without a
+low-pass filter. A narrow channel arrives at three to six times that rate, so
+noise and adjacent signals folded onto the carriers. DVB-T2 lost 6 dB. The
+decoder now filters and decimates a narrow channel first (`channel_filter`).
+
+**False DVB-T lock on DVB-T2.** The two standards use the same pilot PRBS. The
+DVB-T receiver held a 2k DVB-T2 signal for about 4 s at 250 kHz. Now DVB-T2
+continues to search until DVB-T reads its TPS (`AutoReceiver::t_proven`).
+
+**Long frames.** The shortest Portsdown DVB-T2 frame is 301 ms at 125 kHz with
+a guard of 1/4. The search window is thus 320 ms for widths below 1 MHz.
+
+**Tuning.** Tune to within 5 % of the width (6 kHz at 125 kHz).
+
+Results on simulated signals, 9 s, QPSK 2/3, 2k, guard 1/32, C/N 15 dB, 4 %
+carrier offset, 20 ppm clock error (test `the_amateur_widths_decode`):
+
+| Width | DVB-T packets | DVB-T2 packets |
+|---|---|---|
+| 500 kHz | 2838 of 3008 | 2665 of 2849 |
+| 333 kHz | 1834 of 2003 | 1598 of 1708 |
+| 250 kHz | 1333 of 1504 | 1065 of 1140 |
+| 125 kHz | 580 of 752 | 504 of 535 |
+
+The missing packets are from the start, before the lock. No live signal has
+been tested.
+
+```bash
+cargo run --release -p declab-decoders --example dvbt_make -- out/nb.cs8 qpsk-2/3-2k-1/32-250khz 20 8 1500 5 10e6
+cargo run --release -p declab-cli -- run dvbt --file out/nb.cs8 --rate 10M --set bandwidth=250khz --card
+```

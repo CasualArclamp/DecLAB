@@ -40,6 +40,11 @@ const MARGIN: usize = 3072;
 /// and a P1 symbol, so that one P1 is in it (2.5 M samples at 8 MHz, 504 k at
 /// 1.7 MHz).
 const ACQ_S: f64 = 0.2735;
+/// The same for a channel under 1 MHz: an amateur transmitter's shortest
+/// frame (8 P2 and 8 data symbols of 2k with a guard of 1/4) is 301 ms long at
+/// 125 kHz (Portsdown's `dvb_t2_stack`), over the standard's 250 ms, and P1 is
+/// 14 ms.
+const ACQ_NARROW_S: f64 = 0.32;
 /// The wait between attempts to acquire, seconds.
 const RETRY_S: f64 = 0.2;
 /// Frames in a row with no block decoded after which the FEC only probes.
@@ -298,7 +303,9 @@ impl T2Receiver {
             interp: Interpolator::new(),
             // The next frame's stretch starts a little before the end of this
             // one's: keep what went by.
-            win: Window::with_history(HISTORY),
+            // (More of it when the radio's rate is many times a narrow
+            // channel's.)
+            win: Window::with_history(HISTORY.max((2.0 * MARGIN as f64 * cfg.fs_in / fs_native) as usize + 1024)),
             track: None,
             tone: ToneCanceller::new(cfg.fs_in, cfg.vfo_offset_hz, fs_native),
             status: T2Status {
@@ -487,7 +494,8 @@ impl T2Receiver {
     }
 
     fn want_acquisition(&mut self, start: u64) {
-        let len = (ACQ_S * self.fs_native * self.rho) as usize + 2 * PAD;
+        let s = if self.cfg.bandwidth.mhz() < 1.0 { ACQ_NARROW_S } else { ACQ_S };
+        let len = (s * self.fs_native * self.rho) as usize + 2 * PAD;
         self.win.want(start, len);
     }
 

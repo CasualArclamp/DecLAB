@@ -284,6 +284,8 @@ struct VfoShared {
     id: VfoId,
     /// Opened to follow a call: its sound waits its turn (`Shared::speaker`).
     follower: AtomicBool,
+    /// The channel width its decoder last asked for, until the app takes it.
+    channel_width: Mutex<Option<f64>>,
     /// Follow requests from its decoder not yet taken by the app.
     follow: Mutex<Vec<Follow>>,
     /// The primary VFO may retune the radio when its decoder asks (a
@@ -297,6 +299,7 @@ impl VfoShared {
         VfoShared {
             id,
             follower: AtomicBool::new(false),
+            channel_width: Mutex::new(None),
             follow: Mutex::new(Vec::new()),
             view: Mutex::new(DecoderView::default()),
             custom: Mutex::new(VecDeque::new()),
@@ -531,6 +534,13 @@ impl Host {
     /// Messages a VFO's decoder sent for its panel ([`Sink::custom`]).
     pub fn take_vfo_custom(&self, id: VfoId) -> Vec<Box<dyn std::any::Any + Send>> {
         self.vfo(id).map_or_else(Vec::new, |v| v.vs.custom.lock().unwrap().drain(..).collect())
+    }
+
+    /// The channel width a VFO's decoder has asked for since the last call
+    /// (`Sink::channel_width_hz`): the worker already uses it, and the app's
+    /// next [`Host::set_channel_at`] should too.
+    pub fn take_vfo_channel_width(&self, id: VfoId) -> Option<f64> {
+        self.vfo(id).and_then(|v| v.vs.channel_width.lock().unwrap().take())
     }
 
     /// Rows of a VFO's small waterfalls since the last call, by name.
@@ -1240,6 +1250,13 @@ fn worker_thread(
                 Target::Offset(o) => target = Target::Offset(o + d),
                 Target::At(f) => target = Target::At(f + d),
             }
+        }
+        if let Some(bw) = sink.channel_width_hz.take()
+            && bw != bandwidth
+        {
+            bandwidth = bw;
+            chain = None;
+            *vs.channel_width.lock().unwrap() = Some(bw);
         }
         if !sink.follow.is_empty() {
             let mut q = vs.follow.lock().unwrap();
