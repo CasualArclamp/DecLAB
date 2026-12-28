@@ -49,6 +49,8 @@ pub struct BandInput<'a> {
     pub others: Vec<Other>,
     /// A drag is moving the band: say so over it.
     pub moving: Option<String>,
+    /// The spectrum's share of the height ([`SPLIT`] until it is dragged).
+    pub split: f32,
     /// Take no input (the wheel is open).
     pub inert: bool,
     /// A line under the spectrum when there is nothing to show.
@@ -91,6 +93,9 @@ pub enum Action {
     /// The middle button was released without a drag.
     DragEnd,
     OpenWheel(Pos2),
+    /// The frequency scale was dragged: this share of the height for the
+    /// spectrum. A double-click gives [`SPLIT`].
+    Split(f32),
     /// Zoom by this factor (> 1: in) keeping `anchor_hz` under the pointer.
     Zoom { factor: f64, anchor_hz: f64, frac: f64 },
 }
@@ -105,17 +110,45 @@ enum Grab {
     Edge,
     /// Inside the channel, this far from its centre (Hz): the channel.
     Body(f64),
+    /// The frequency scale, this far under the spectrum's bottom edge: the
+    /// height of the spectrum against the waterfall's.
+    Scale(f32),
 }
 
+/// The spectrum's share of the height to begin with.
+pub const SPLIT: f32 = 0.36;
+
 /// The spectrum's height in a band view `height` points tall.
-fn spectrum_height(height: f32) -> f32 {
-    (height * 0.36).clamp(110.0, 340.0)
+fn spectrum_height(height: f32, split: f32) -> f32 {
+    if split == SPLIT {
+        return (height * SPLIT).clamp(110.0, 340.0);
+    }
+    // Dragged: the waterfall keeps a little.
+    (height * split).min(height - AXIS_H - 44.0).max(80.0)
+}
+
+/// How far down the spectrum's scale goes: under the waterfall's range, and
+/// on down to the floor between strong signals, which the waterfall leaves
+/// black (issue 29). At most 25 dB more, for a band with an empty part.
+fn scale_bottom(spectrum_db: &[f32], waterfall_low: f32) -> f32 {
+    let lo = waterfall_low - 10.0;
+    let mut v: Vec<f32> = spectrum_db
+        .iter()
+        .step_by((spectrum_db.len() / 1024).max(1))
+        .copied()
+        .collect();
+    if v.is_empty() {
+        return lo;
+    }
+    let k = v.len() / 20;
+    let floor = *v.select_nth_unstable_by(k, f32::total_cmp).1;
+    lo.min(floor - 5.0).max(lo - 25.0)
 }
 
 /// The waterfall's height in whole physical pixels: the app keeps exactly
 /// this many rows so a row is a pixel (from DecDAB, same author).
-pub fn waterfall_rows(height: f32, ppp: f32) -> usize {
-    ((height - spectrum_height(height) - AXIS_H - 4.0).max(0.0) * ppp).floor() as usize
+pub fn waterfall_rows(height: f32, split: f32, ppp: f32) -> usize {
+    ((height - spectrum_height(height, split) - AXIS_H - 4.0).max(0.0) * ppp).floor() as usize
 }
 
 /// A tick step giving at most about ten labels across `span` Hz.
@@ -133,13 +166,13 @@ pub fn show(ui: &mut egui::Ui, inp: &BandInput) -> Vec<Action> {
         return actions;
     }
 
-    let spec_h = spectrum_height(rect.height());
+    let spec_h = spectrum_height(rect.height(), inp.split);
     let plot_l = rect.left() + LEFT;
     let plot_r = rect.right() - 6.0;
     let spec = Rect::from_min_max(pos2(plot_l, rect.top() + 4.0), pos2(plot_r, rect.top() + spec_h));
     let ppp = ui.ctx().pixels_per_point();
     let wf_top = ((spec.bottom() + AXIS_H) * ppp).round() / ppp;
-    let wf_px = waterfall_rows(rect.height(), ppp) as f32;
+    let wf_px = waterfall_rows(rect.height(), inp.split, ppp) as f32;
     let wf = Rect::from_min_max(pos2(plot_l, wf_top), pos2(plot_r, wf_top + wf_px / ppp));
     let span = inp.view_span_hz.max(1.0);
     let lo_hz = inp.view_center_hz - span / 2.0;
@@ -158,7 +191,15 @@ pub fn show(ui: &mut egui::Ui, inp: &BandInput) -> Vec<Action> {
     let if_of = |rf: f64| crate::lnb::tuned(inp.lnb_lo_hz, rf, inp.lnb_above);
     // A pair of edges, the left one first whichever way the band runs.
     let ordered = |a: f32, b: f32| if a <= b { (a, b) } else { (b, a) };
-    let (lo_db, hi_db) = (inp.levels.0 - 10.0, inp.levels.1 + 5.0);
+    // Eased, so that the scale does not jitter with the noise.
+    let lo_id = resp.id.with("scale_bottom");
+    let want = scale_bottom(inp.spectrum_db, inp.levels.0);
+    let lo_db = ui.data_mut(|d| {
+        let v = d.get_temp_mut_or(lo_id, want);
+        *v += 0.1 * (want - *v);
+        *v
+    });
+    let hi_db = inp.levels.1 + 5.0;
     let y_of = |db: f32| {
         let f = ((db - lo_db) / (hi_db - lo_db).max(1.0)).clamp(0.0, 1.0);
         spec.bottom() - f * spec.height()
@@ -375,6 +416,9 @@ pub fn show(ui: &mut egui::Ui, inp: &BandInput) -> Vec<Action> {
         (*hz, *bw, xa, xb)
     });
     let grab_of = |p: Pos2| -> Option<Grab> {
+        if p.x >= plot_l && p.x <= plot_r && p.y > spec.bottom() && p.y < wf.top() {
+            return Some(Grab::Scale(p.y - spec.bottom()));
+        }
         let (hz, _, xa, xb) = edges?;
         if !in_plot(p) {
             return None;
@@ -391,6 +435,16 @@ pub fn show(ui: &mut egui::Ui, inp: &BandInput) -> Vec<Action> {
         match grab_of(p) {
             Some(Grab::Edge) => ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal),
             Some(Grab::Body(_)) => ui.ctx().set_cursor_icon(CursorIcon::Grab),
+            Some(Grab::Scale(_)) => {
+                ui.ctx().set_cursor_icon(CursorIcon::ResizeVertical);
+                painter.text(
+                    pos2(plot_r - 4.0, wf.top() + 4.0),
+                    Align2::RIGHT_TOP,
+                    "drag: spectrum height · double-click: back",
+                    FontId::monospace(11.0),
+                    Color32::from_gray(200),
+                );
+            }
             None => {}
         }
     }
@@ -405,9 +459,14 @@ pub fn show(ui: &mut egui::Ui, inp: &BandInput) -> Vec<Action> {
     }
     if resp.dragged_by(PointerButton::Primary)
         && let Some(p) = resp.interact_pointer_pos()
-        && let Some((hz, _, _, _)) = edges
     {
+        let hz = edges.map_or(0.0, |e| e.0);
         match ui.data(|d| d.get_temp::<Option<Grab>>(grab_id)).flatten() {
+            Some(Grab::Scale(off)) => {
+                ui.ctx().set_cursor_icon(CursorIcon::ResizeVertical);
+                let split = (p.y - off - rect.top()) / rect.height();
+                actions.push(Action::Split(split.clamp(0.1, 0.95)));
+            }
             Some(Grab::Edge) => {
                 ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
                 actions.push(Action::Bandwidth(2.0 * (hz_of(p.x) - hz).abs()));
@@ -420,15 +479,23 @@ pub fn show(ui: &mut egui::Ui, inp: &BandInput) -> Vec<Action> {
         }
     }
     if resp.drag_stopped_by(PointerButton::Primary) {
-        if ui.data(|d| d.get_temp::<Option<Grab>>(grab_id)).flatten().is_some() {
+        let grab = ui.data(|d| d.get_temp::<Option<Grab>>(grab_id)).flatten();
+        if matches!(grab, Some(Grab::Edge | Grab::Body(_))) {
             actions.push(Action::ChannelDragEnd);
         }
         ui.data_mut(|d| d.remove::<Option<Grab>>(grab_id));
     }
 
+    if resp.double_clicked_by(PointerButton::Primary)
+        && let Some(p) = resp.interact_pointer_pos()
+        && matches!(grab_of(p), Some(Grab::Scale(_)))
+    {
+        actions.push(Action::Split(SPLIT));
+    }
     if resp.clicked_by(PointerButton::Primary)
         && let Some(p) = resp.interact_pointer_pos()
         && in_plot(p)
+        && !matches!(grab_of(p), Some(Grab::Scale(_)))
     {
         let hz = hz_of(p.x);
         // Inside another VFO's channel (and not the selected one's): select it.
@@ -498,6 +565,7 @@ mod tests {
                     view_center_hz: 98e6,
                     view_span_hz: 10e6,
                     levels: (-90.0, -40.0),
+                    split: SPLIT,
                     waterfall: None,
                     channel: channel.map(|(hz, bw)| (hz, bw, Color32::WHITE, String::new())),
                     others: Vec::new(),
@@ -515,6 +583,38 @@ mod tests {
 
     fn pans(a: &[Action]) -> f64 {
         a.iter().map(|a| if let Action::Pan(d) = a { *d } else { 0.0 }).sum()
+    }
+
+    #[test]
+    fn dragging_the_frequency_scale_resizes_the_spectrum() {
+        // 600 points tall: the spectrum's bottom edge is at 216.
+        let a = run_with(
+            vec![
+                vec![moved(500.0, 226.0)],
+                vec![button(500.0, 226.0, PointerButton::Primary, true)],
+                vec![moved(500.0, 300.0)],
+                vec![moved(500.0, 370.0)],
+                vec![button(500.0, 370.0, PointerButton::Primary, false)],
+            ],
+            false,
+            Some((98e6, 1e6)),
+        );
+        let split = a.iter().rev().find_map(|a| if let Action::Split(s) = a { Some(*s) } else { None });
+        assert!((split.unwrap() - 0.6).abs() < 0.01, "{split:?}");
+        assert!(!a.iter().any(|a| matches!(a, Action::Tune(_) | Action::MoveChannel(_) | Action::ChannelDragEnd)));
+        // Both parts keep some room at the ends.
+        assert!(waterfall_rows(600.0, 0.95, 1.0) >= 40);
+        assert!(spectrum_height(600.0, 0.1) >= 80.0);
+    }
+
+    #[test]
+    fn the_scale_reaches_the_floor_between_signals() {
+        // A tenth of the band is a gap 30 dB down.
+        let s: Vec<f32> = (0..4096).map(|i| if i % 10 == 0 { -70.0 } else { -40.0 }).collect();
+        assert_eq!(scale_bottom(&s, -45.0), -75.0);
+        // Nothing much lower than the waterfall shows: as before.
+        assert_eq!(scale_bottom(&[-50.0; 512], -52.0), -62.0);
+        assert_eq!(scale_bottom(&[-200.0; 512], -45.0), -80.0);
     }
 
     #[test]
@@ -658,6 +758,7 @@ mod tests {
                     view_center_hz: 98e6,
                     view_span_hz: 10e6,
                     levels: (-90.0, -40.0),
+                    split: SPLIT,
                     waterfall: None,
                     channel: selected.map(|(h, b)| (h, b, Color32::WHITE, String::new())),
                     others: others

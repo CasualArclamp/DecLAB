@@ -732,6 +732,7 @@ dependencies = [
  "declab-lora",
  "declab-pagers",
  "declab-pmr",
+ "declab-sonde",
  "decsat-core",
  "decsat-frame",
  "decsat-gse",
@@ -839,6 +840,14 @@ name = "declab-pmr"
 version = "0.6.0"
 dependencies = [
  "num-complex",
+]
+
+[[package]]
+name = "declab-sonde"
+version = "0.6.0"
+dependencies = [
+ "decdvbt-fec",
+ "declab-core",
 ]
 
 [[package]]

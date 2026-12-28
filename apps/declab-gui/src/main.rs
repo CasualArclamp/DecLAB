@@ -128,6 +128,7 @@ struct Options {
     vfos: Vec<(String, f64)>,
     /// `--rail-closed`: start with the VFO list collapsed.
     rail_closed: bool,
+    split: Option<f32>,
     /// `--set KEY=VALUE` (repeatable): a setting of the `--decoder`'s panel,
     /// as the CLI's `--set` (`lo_hz=9750000000` for an LNB, say).
     sets: Vec<(String, String)>,
@@ -209,6 +210,10 @@ impl Options {
                     o.vfos.push((id.to_string(), parse_hz(hz)?));
                 }
                 "--rail-closed" => o.rail_closed = true,
+                "--split" => {
+                    let v: f32 = value("a share")?.parse().map_err(|_| "--split: a number")?;
+                    o.split = Some(v.clamp(0.1, 0.95));
+                }
                 "--set" => {
                     let v = value("KEY=VALUE")?;
                     let (k, val) = v.split_once('=').ok_or("--set: KEY=VALUE, like lo_hz=9750000000")?;
@@ -440,6 +445,9 @@ struct App {
     cur: usize,
     /// The VFO list down the left is open (else a strip of numbered discs).
     rail_open: bool,
+    /// The spectrum's share of the band view, and that a drag just changed it.
+    band_split: f32,
+    split_moved: bool,
     /// Index into `declab_decoders::ALL`.
     dec: usize,
     /// Every decoder's settings panel (None: it has none), by index into
@@ -629,6 +637,12 @@ impl App {
             error: None,
             slots: Vec::new(),
             cur: 0,
+            band_split: opts
+                .split
+                .or_else(|| prefs::get(&p, "band_split").and_then(|v| v.parse().ok()))
+                .filter(|v| (0.1..=0.95).contains(v))
+                .unwrap_or(band::SPLIT),
+            split_moved: false,
             rail_open: prefs::get(&p, "vfo_rail") != Some("0") && !opts.rail_closed,
             follow_calls: prefs::get(&p, "follow_calls") != Some("0"),
             follow_notes: std::collections::VecDeque::new(),
@@ -1904,6 +1918,7 @@ impl App {
             ("centre", format!("{:.0}", self.center_hz)),
             ("chan", format!("{:.0}", self.chan_hz)),
             ("zoom", format!("{:.3}", self.zoom)),
+            ("band_split", format!("{:.3}", self.band_split)),
             ("vfo_rail", if self.rail_open { "1" } else { "0" }.into()),
             ("follow_calls", if self.follow_calls { "1" } else { "0" }.into()),
             ("volume", format!("{:.2}", self.volume)),
@@ -2377,6 +2392,10 @@ impl App {
                     let hz = self.chan_hz;
                     self.tune_channel(hz);
                 }
+                band::Action::Split(s) => {
+                    self.band_split = s;
+                    self.split_moved = true;
+                }
                 band::Action::Pan(d) => {
                     self.dragging = true;
                     self.view_hz += d;
@@ -2676,8 +2695,9 @@ impl eframe::App for App {
                                 // data as hex, LRRP locations or IP.
                                 // ISM devices: the devices heard, the log, or its
                                 // panel (flex specs).
-                                if info.id == "ism" {
-                                    match self.ism_tabs.bar(ui, &self.view) {
+                                // Radiosondes: the first two of those.
+                                if matches!(info.id, "ism" | "sonde") {
+                                    match self.ism_tabs.bar(ui, &self.view, info.id == "ism") {
                                         ism_tabs::Tab::Devices => self.ism_tabs.devices(ui, &self.view),
                                         ism_tabs::Tab::Log => self.ism_tabs.log(ui, &self.view),
                                         ism_tabs::Tab::Flex => {
@@ -2839,7 +2859,7 @@ impl eframe::App for App {
             .frame(egui::Frame::NONE)
             .show(ui, |ui| {
                 self.wf_rows =
-                    band::waterfall_rows(ui.available_height(), ctx.pixels_per_point()).max(64);
+                    band::waterfall_rows(ui.available_height(), self.band_split, ctx.pixels_per_point()).max(64);
                 self.history.set_capacity(self.wf_rows);
                 let px = f64::from(ui.available_width() * ctx.pixels_per_point());
                 self.follow_zoom(px, ctx.input(|i| i.max_texture_side));
@@ -2861,6 +2881,7 @@ impl eframe::App for App {
                     view_center_hz: self.view_hz,
                     view_span_hz: self.span(),
                     levels: self.history.levels(),
+                    split: self.band_split,
                     waterfall: tex,
                     channel: Some((self.chan_hz, self.bandwidth_hz, chan_colour, label)),
                     others: self
@@ -2889,6 +2910,11 @@ impl eframe::App for App {
                 }
             });
         self.handle_band(actions, &ctx);
+        // Saved once, when the drag is over.
+        if self.split_moved && !ctx.input(|i| i.pointer.any_down()) {
+            self.split_moved = false;
+            self.save_prefs();
+        }
 
         let entries = if self.wheel.is_some() {
             self.entries()

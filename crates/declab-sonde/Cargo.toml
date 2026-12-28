@@ -1,0 +1,14 @@
+# made by CasualArclamp
+[package]
+name = "declab-sonde"
+description = "Weather balloon radiosondes: Vaisala RS41, Meteomodem M10 and M20 receivers, and a signal simulator"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+declab-core = { path = "../declab-core" }
+# The RS41's outer code: the same field and roots as DVB's.
+decdvbt-fec = { path = "../decdvbt-fec" }

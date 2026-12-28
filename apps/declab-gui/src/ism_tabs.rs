@@ -34,7 +34,12 @@ impl IsmTabs {
     }
 
     /// The tab bar; returns the tab to draw.
-    pub fn bar(&mut self, ui: &mut Ui, view: &DecoderView) -> Tab {
+    ///
+    /// Radiosondes use the same tabs, without `flex`.
+    pub fn bar(&mut self, ui: &mut Ui, view: &DecoderView, flex: bool) -> Tab {
+        if !flex && self.tab == Tab::Flex {
+            self.tab = Tab::Devices;
+        }
         let n = view.devices.as_ref().map_or(0, |d| d.devices.len());
         let since = view.devices.as_ref().map_or(0.0, |d| d.now_s - d.since_s);
         ui.horizontal(|ui| {
@@ -43,6 +48,9 @@ impl IsmTabs {
                 (Tab::Log, "Log"),
                 (Tab::Flex, "Flex"),
             ] {
+                if t == Tab::Flex && !flex {
+                    continue;
+                }
                 if ui.selectable_label(self.tab == t, name).clicked() {
                     self.tab = t;
                 }

@@ -1785,3 +1785,60 @@ been tested.
 cargo run --release -p declab-decoders --example dvbt_make -- out/nb.cs8 qpsk-2/3-2k-1/32-250khz 20 8 1500 5 10e6
 cargo run --release -p declab-cli -- run dvbt --file out/nb.cs8 --rate 10M --set bandwidth=250khz --card
 ```
+
+## 42. Radiosondes (2026-12-28, issue 40)
+
+The `sonde` plug-in (`declab-decoders/src/sonde.rs`) is over
+`crates/declab-sonde`. It decodes three radiosondes in one 24 kHz channel at
+48 kS/s and finds the type by itself.
+
+| Sonde | Bit rate | Modulation | Frame | Check |
+|---|---|---|---|---|
+| Vaisala RS41 | 4800 bit/s | GFSK | 320 or 518 bytes, whitened | 2 Reed-Solomon codes, CRC-16 for each block |
+| Meteomodem M10 | 9600 bit/s | FSK, Manchester chips | 101 bytes | 16-bit checksum |
+| Meteomodem M20 | 9600 bit/s | FSK, Manchester chips | 70 bytes | 16-bit checksum |
+
+The layouts, the whitening and the formulas come from rs1729/RS (zilog80,
+GPL-3.0). DF9DQ found the RS41 pressure and humidity formulas.
+
+**Receiver** (`demod.rs`). The discriminator output correlates with the sync
+word of each type. A hit gives the time, the carrier offset and the deviation.
+Two passes over 256 bits refine the offset. Tone correlators then make soft
+bits, with a decision over three symbols and a timing loop.
+
+**Errors.** An RS41 frame that does not decode is tried again with its weakest
+bits turned over.
+
+**Calibration.** An RS41 sends its calibration in 51 parts, one in each frame.
+The temperature and the humidity appear when their parts have arrived. This can
+take 51 s. The card shows the count of the parts.
+
+**Time.** The sondes send GPS time. The decoder subtracts 18 leap seconds.
+
+Frames decoded of 30, simulated. The C/N is in the bandwidth of the bit rate:
+
+| C/N | RS41 | M10 | M20 |
+|---|---|---|---|
+| 7 dB | 6 | | |
+| 8 dB | 26 | 14 | 14 |
+| 9 dB | 29 | 23 | 24 |
+| 10 dB | 30 | 27 | 27 |
+| 11 dB | 30 | 30 | 29 |
+
+Two minutes of noise gave no frames. One real frame of each type, from public
+repositories, decodes in the tests. No live radiosonde has been tested.
+
+```bash
+cargo run --release -p declab-sonde --example sonde_make -- out/rs41.wav rs41 60 15
+cargo run --release -p declab-cli -- run sonde --file out/rs41.wav --freq 402.7M --card
+```
+
+## 43. The height of the spectrum (2026-12-28, issue 29)
+
+- Drag the frequency scale to change the heights of the spectrum and the
+  waterfall. A double-click sets the first height again. The app saves the
+  height (`band_split`). `--split 0.6` sets it on the command line.
+- The bottom of the dB scale followed the waterfall colours, so a noise floor
+  between strong channels was below the scale. The scale now goes down to the
+  5th percentile of the spectrum less 5 dB, by at most 25 dB
+  (`band::scale_bottom`).
