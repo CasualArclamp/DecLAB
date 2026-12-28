@@ -2025,9 +2025,16 @@ impl App {
             let Some(v) = s.vid.filter(|_| i != self.cur) else { continue };
             drop(h.take_vfo_custom(v));
             drop(h.take_vfo_waterfall_rows(v));
+            if let Some(bw) = h.take_vfo_channel_width(v) {
+                s.bandwidth_hz = bw;
+            }
             if look && let Some(view) = h.vfo_view(v) {
                 s.view = view;
             }
+        }
+        // A setting changed how wide a channel the decoder needs.
+        if let Some(bw) = h.focused_id().and_then(|v| h.take_vfo_channel_width(v)) {
+            self.bandwidth_hz = bw;
         }
         let msgs = h.take_custom();
         if let Some(Some(p)) = self.panels.get_mut(self.dec) {

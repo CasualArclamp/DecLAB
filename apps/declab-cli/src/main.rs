@@ -163,7 +163,14 @@ fn run(args: &[String]) -> anyhow::Result<()> {
             ..d
         }));
     }
-    // A decoder setting, as its panel would send it: `--set symbol_rate=2000000`.
+    let spec = factory.input(host.source_rate());
+    let offset = o.hz("--offset")?.unwrap_or(0.0);
+    let bandwidth = o.hz("--bandwidth")?.unwrap_or(spec.bandwidth_hz);
+    if offset != 0.0 || bandwidth != spec.bandwidth_hz {
+        host.set_channel(offset, bandwidth);
+    }
+    // A decoder setting, as its panel would send it: `--set symbol_rate=2000000`
+    // (after the channel: a setting may ask for a narrower one).
     for (i, a) in o.0.iter().enumerate() {
         if a == "--set"
             && let Some((key, value)) = o.0.get(i + 1).and_then(|kv| kv.split_once('='))
@@ -181,13 +188,6 @@ fn run(args: &[String]) -> anyhow::Result<()> {
         // Only the decoder's channel, as it is fed (cf32 at its rate).
         host.record_channel(Some(PathBuf::from(path))).context("--record-channel")?;
     }
-    let spec = factory.input(host.source_rate());
-    let offset = o.hz("--offset")?.unwrap_or(0.0);
-    let bandwidth = o.hz("--bandwidth")?.unwrap_or(spec.bandwidth_hz);
-    if offset != 0.0 || bandwidth != spec.bandwidth_hz {
-        host.set_channel(offset, bandwidth);
-    }
-
     let t0 = Instant::now();
     let cpu0 = declab_engine::meter::process_cpu_seconds();
     let mut printed_log = 0u64;

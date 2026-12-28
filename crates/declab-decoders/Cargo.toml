@@ -49,6 +49,7 @@ egui = { workspace = true, optional = true }
 
 [dev-dependencies]
 decdvbt-mod = { path = "../decdvbt-mod" }
+decdvbt-fec = { path = "../decdvbt-fec" }
 decsat-mod = { path = "../decsat-mod" }
 decsat-core = { path = "../decsat-core" }
 decsat-gse = { path = "../decsat-gse" }

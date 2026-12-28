@@ -419,6 +419,11 @@ pub struct Sink {
     /// whole-carrier offset, a satellite's Doppler): the host retunes and
     /// bumps [`Tuning::generation`].
     pub retune_by_hz: Option<f64>,
+    /// The channel's width this decoder now needs, Hz (a setting changed what
+    /// it decodes: a 250 kHz DVB-T signal rather than an 8 MHz one). The host
+    /// cuts the channel to it, and with [`InputSpec::sample_rate`] `None` the
+    /// rate falls with it: see [`Tuning::sample_rate`] of the next block.
+    pub channel_width_hz: Option<f64>,
     /// Anything a decoder's own panel needs that the fields above do not
     /// cover (a DVB-T2 L1 dump, a DAB FIC table). The panel downcasts it.
     pub custom: Vec<Box<dyn std::any::Any + Send>>,
@@ -454,6 +459,7 @@ impl Sink {
         self.waterfalls.clear();
         self.log.clear();
         self.retune_by_hz = None;
+        self.channel_width_hz = None;
         self.custom.clear();
     }
 }

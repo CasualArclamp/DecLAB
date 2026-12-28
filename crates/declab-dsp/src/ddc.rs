@@ -129,6 +129,24 @@ impl Stage {
     }
 }
 
+/// A decimating low-pass on its own, for a decoder that needs a sharper
+/// channel than the host's down-converter cuts: flat to `pass` Hz, about
+/// 74 dB down from `stop` Hz, one output for every `decim` inputs.
+pub struct Decimator(Stage);
+
+impl Decimator {
+    /// `rate` is the input's; `stop` should be at most `rate / decim − stop`,
+    /// or what is above it folds back.
+    pub fn new(rate: f64, pass: f64, stop: f64, decim: usize) -> Decimator {
+        Decimator(Stage::new(design(rate, pass, stop), decim.max(1)))
+    }
+
+    /// Filter and decimate `input`, appending to `out`.
+    pub fn process(&mut self, input: &[Iq], out: &mut Vec<Iq>) {
+        self.0.process(input, out);
+    }
+}
+
 /// Numerically controlled oscillator mixing + one or two decimating FIRs.
 pub struct Ddc {
     in_rate: f64,

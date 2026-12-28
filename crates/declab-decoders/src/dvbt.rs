@@ -14,12 +14,19 @@
 //! The channel's width sets every clock of the signal, so the receiver is
 //! made for one width. Left on auto, the decoder tries 8, 7, 6 and 5 MHz in
 //! turn ([`AUTO_WIDTHS`]), [`DWELL_S`] each, until one is followed; the
-//! panel can also fix the width (1.7 MHz T2 and 1 MHz DATV only that way).
+//! panel can also fix the width (1.7 MHz T2, 1 MHz DATV and the amateur
+//! 125, 250, 333 and 500 kHz only that way).
+//!
+//! A width under 2 MHz has the host cut the channel out of the radio's band
+//! (`Sink::channel_width_hz`): the receiver's FFT is as long as a symbol at
+//! the rate it is fed, and a 125 kHz channel's symbol is 64 times an 8 MHz
+//! one's.
 
 use declab_api::{
     Block, Card, Command, Decoder, DecoderFactory, DecoderInfo, Family, Gauge, InputSpec, Iq, Lock,
     Service, Sink,
 };
+use declab_dsp::Decimator;
 use decdvbt_core::dvbt::{Bandwidth, Mode};
 use decdvbt_rx::auto::{AutoReceiver, Standard};
 use decdvbt_rx::receiver::ReceiverStatus;
@@ -45,6 +52,43 @@ const AUTO_WIDTHS: [Bandwidth; 4] = [Bandwidth::Mhz8, Bandwidth::Mhz7, Bandwidth
 /// time for both acquisitions to try several DVB-T2 frames (up to 250 ms
 /// each) and DVB-T's 68-symbol TPS frame.
 const DWELL_S: f64 = 2.0;
+/// The channel cut out for the broadcast widths: an 8 MHz channel's 7.77 MHz
+/// (T2 extended).
+const WIDE_HZ: f64 = 7.77e6;
+
+/// The channel to cut out for `width`: for a narrow one the signal's own rate
+/// and a quarter, so that a signal tuned as far off as the acquisition
+/// reaches (about 9 % of the rate either side) is still whole.
+fn channel_hz(width: Option<Bandwidth>) -> f64 {
+    match width {
+        Some(w) if w.narrow() => 1.25 * w.sample_rate_hz(),
+        _ => WIDE_HZ,
+    }
+}
+
+/// A narrow channel's own filter: the receivers interpolate down to the
+/// signal's rate with nothing to stop what lies outside it folding in, and a
+/// narrow channel comes at three to six times that rate (T2 lost 6 dB so).
+/// In the signal's rates: the carriers reach 0.42 either side (1705 of 2048),
+/// and what folds onto them starts at 0.58; the rest is room for a carrier
+/// offset. `None` where the radio's rate is already near the signal's.
+fn channel_filter(rate: f64, width: Bandwidth) -> Option<(Decimator, f64)> {
+    let native = width.sample_rate_hz();
+    if !width.narrow() || rate < 1.2 * native {
+        return None;
+    }
+    let decim = (rate / (1.2 * native)) as usize;
+    let filter = Decimator::new(rate, 0.47 * native, 0.56 * native, decim);
+    Some((filter, rate / decim as f64))
+}
+
+/// Samples a narrow channel's receiver is handed at a time.
+const NARROW_PIECE: usize = 4096;
+
+/// "18.10 Mbit/s", "77.8 kbit/s".
+fn bit_rate(mbps: f64) -> String {
+    if mbps < 1.0 { format!("{:.1} kbit/s", mbps * 1e3) } else { format!("{mbps:.2} Mbit/s") }
+}
 
 pub struct Factory;
 
@@ -60,10 +104,9 @@ impl DecoderFactory for Factory {
     }
 
     fn input(&self, _source_rate: f64) -> InputSpec {
-        // The radio's samples, untouched (with the channel centred): an 8 MHz
-        // channel's 7.77 MHz (T2 extended) is the width to keep, and the
+        // The radio's samples, untouched (with the channel centred): the
         // receiver's FFT leaves out what a narrower channel does not use.
-        InputSpec { sample_rate: None, bandwidth_hz: 7.77e6, block_len: 131_072 }
+        InputSpec { sample_rate: None, bandwidth_hz: WIDE_HZ, block_len: 131_072 }
     }
 
     fn create(&self) -> Box<dyn Decoder> {
@@ -99,6 +142,11 @@ fn describe_plp(c: &decdvbt_ofdm::t2::l1::PlpConfig) -> String {
 struct Dvbt {
     rx: Option<AutoReceiver>,
     rate: f64,
+    /// A narrow channel's filter ([`channel_filter`]), its output, and how
+    /// many samples of that the receiver has had.
+    filter: Option<Decimator>,
+    filtered: Vec<Iq>,
+    fed: u64,
     ts: Vec<u8>,
     analyser: TsAnalyser,
     /// Samples since the stream began, and when each report last went out.
@@ -225,7 +273,10 @@ impl Decoder for Dvbt {
         let rate = block.tuning.sample_rate;
         let width = *self.width.get_or_insert(self.width_choice.unwrap_or(AUTO_WIDTHS[0]));
         if self.rx.is_none() || self.rate != rate || self.rx.as_ref().is_some_and(|r| r.bandwidth() != width) {
-            let mut rx = AutoReceiver::with_bandwidth(rate, 0.0, width);
+            let (filter, rx_rate) = channel_filter(rate, width).map_or((None, rate), |(f, r)| (Some(f), r));
+            self.filter = filter;
+            self.fed = 0;
+            let mut rx = AutoReceiver::with_bandwidth(rx_rate, 0.0, width);
             rx.set_plp(self.plp);
             // From a radio the T2 FEC gives up a frame rather than hold the
             // worker when it is behind (a radio's samples do not wait); from
@@ -240,7 +291,20 @@ impl Decoder for Dvbt {
             self.scopes_at = self.samples;
             rx.request_scopes();
         }
-        rx.push(block.iq, block.first_sample);
+        match &mut self.filter {
+            Some(f) => {
+                self.filtered.clear();
+                f.process(block.iq, &mut self.filtered);
+                // In short pieces: a block from a slow radio or file can be
+                // longer than a T2 frame, and the receiver looks back only a
+                // little way for the start of the next one.
+                for piece in self.filtered.chunks(NARROW_PIECE) {
+                    rx.push(piece, self.fed);
+                    self.fed += piece.len() as u64;
+                }
+            }
+            None => rx.push(block.iq, block.first_sample),
+        }
         self.ts.clear();
         rx.take_ts(&mut self.ts);
         if let Some(s) = rx.take_scopes() {
@@ -290,6 +354,7 @@ impl Decoder for Dvbt {
                         self.width = choice;
                     }
                     self.followed_at = self.samples;
+                    out.channel_width_hz = Some(channel_hz(choice));
                     out.log(format!("channel width: {}", choice.map_or("auto".into(), |w| w.name().to_string())));
                 }
                 return;
@@ -347,13 +412,13 @@ fn t_card(t: &ReceiverStatus, width: Bandwidth, mbps: Option<f64>) -> Card {
         details.push(kv("FFT size", m.fft.name().to_string()));
         details.push(kv("guard", format!("{} ({:.0} µs)", m.guard.name(), m.guard_s() * 1e6)));
         details.push(kv("carriers", format!("{} ({} data)", m.fft.active_carriers(), m.fft.data_carriers())));
-        details.push(kv("bit rate", format!("{:.2} Mbit/s", m.bitrate_hp() / 1e6)));
+        details.push(kv("bit rate", bit_rate(m.bitrate_hp() / 1e6)));
     }
     if t.decoding {
         let o = &t.outer;
         details.push(kv("MER", format!("{:.1} dB", t.snr_db)));
         if let Some(r) = mbps {
-            details.push(kv("stream", format!("{r:.2} Mbit/s")));
+            details.push(kv("stream", bit_rate(r)));
         }
         details.push(kv("RS blocks", format!("{} fixed · {} lost", o.corrected + o.uncorrectable, o.uncorrectable)));
         details.push(kv("before RS", format!("{:.1e} BER", o.pre_rs_ber())));
@@ -385,7 +450,7 @@ fn t2_card(t2: &T2Status, mbps: Option<f64>) -> Card {
     if t2.decoding {
         details.push(kv("MER", format!("{:.1} dB", t2.snr_db)));
         if let Some(r) = mbps {
-            details.push(kv("stream", format!("{r:.2} Mbit/s")));
+            details.push(kv("stream", bit_rate(r)));
         }
         let total = (t2.blocks_ok + t2.blocks_bad).max(1);
         details.push(kv(
@@ -433,13 +498,17 @@ mod panel {
     use super::{PlpList, parse_width};
 
     /// The widths offered, widest first, with where each is used.
-    const WIDTHS: [(Bandwidth, &str); 6] = [
+    const WIDTHS: [(Bandwidth, &str); 10] = [
         (Bandwidth::Mhz8, "8 MHz"),
         (Bandwidth::Mhz7, "7 MHz (VHF band III)"),
         (Bandwidth::Mhz6, "6 MHz"),
         (Bandwidth::Mhz5, "5 MHz"),
         (Bandwidth::Mhz1_7, "1.7 MHz (DVB-T2 only)"),
         (Bandwidth::Mhz1, "1 MHz (DATV, DVB-T only)"),
+        (Bandwidth::Khz500, "500 kHz (DATV)"),
+        (Bandwidth::Khz333, "333 kHz (DATV)"),
+        (Bandwidth::Khz250, "250 kHz (DATV)"),
+        (Bandwidth::Khz125, "125 kHz (DATV)"),
     ];
 
     fn width_value(w: Option<Bandwidth>) -> String {
@@ -525,6 +594,7 @@ mod tests {
     use decdvbt_mod::channel::Channel;
     use decdvbt_mod::sim::{SimOptions, T2SimOptions, generate, generate_t2};
     use decdvbt_mod::t2::T2Config;
+    use decdvbt_fec::t2::l1::L1Mod;
 
     const RADIO_HZ: f64 = 8e6;
 
@@ -535,13 +605,16 @@ mod tests {
     /// Run `x` through a decoder starting its search at `first`: the width
     /// it settled on, its lock, and the packets out.
     fn decode(x: &[Iq], first: Bandwidth) -> (Bandwidth, Lock, usize) {
-        let mut d = Dvbt { width: Some(first), ..Dvbt::default() };
+        run(Dvbt { width: Some(first), ..Dvbt::default() }, x, RADIO_HZ)
+    }
+
+    fn run(mut d: Dvbt, x: &[Iq], rate: f64) -> (Bandwidth, Lock, usize) {
         let (mut lock, mut packets) = (Lock::Searching, 0);
         for (k, b) in x.chunks(131_072).enumerate() {
             let mut out = Sink::default();
             let block = Block {
                 iq: b,
-                tuning: Tuning { center_hz: 0.0, sample_rate: RADIO_HZ, generation: 0 },
+                tuning: Tuning { center_hz: 0.0, sample_rate: rate, generation: 0 },
                 first_sample: (k * 131_072) as u64,
                 dropped_before: 0,
                 live: false,
@@ -553,6 +626,68 @@ mod tests {
             packets += out.ts.len();
         }
         (d.rx.as_ref().unwrap().bandwidth(), lock, packets)
+    }
+
+    /// Every amateur width, both standards, set by hand as the panel does: a
+    /// carrier offset of 4 % of the width, 20 ppm of clock error, and the
+    /// rate a channel of [`channel_hz`] is cut to.
+    #[test]
+    fn the_amateur_widths_decode() {
+        for w in [Bandwidth::Khz500, Bandwidth::Khz333, Bandwidth::Khz250, Bandwidth::Khz125] {
+            let native = w.sample_rate_hz();
+            let rate = native * 3.5;
+            let channel = Channel {
+                cn_db: Some(15.0),
+                cfo_hz: 0.04 * w.mhz() * 1e6,
+                sco_ppm: 20.0,
+                seed: 5,
+                ..Default::default()
+            };
+            let fixed = || {
+                let mut d = Dvbt::default();
+                let mut out = Sink::default();
+                d.command(Command::Set { key: "bandwidth".into(), value: w.token().into() }, &mut out);
+                assert_eq!(out.channel_width_hz, Some(1.25 * native));
+                d
+            };
+            let mut x = Vec::new();
+            let o = SimOptions {
+                mode: Mode::parse(&format!("qpsk-2/3-2k-1/32-{}", w.token())).unwrap(),
+                cell_id: None,
+                ts_file: None,
+                seconds: 9.0,
+                out_rate_hz: Some(rate),
+                level_dbfs: -18.0,
+                channel: channel.clone(),
+            };
+            generate(&o, |b| {
+                x.extend_from_slice(b);
+                Ok(())
+            })
+            .unwrap();
+            let (got, lock, packets) = run(fixed(), &x, rate);
+            // What 9 s carries, less the TPS frame and the interleaver.
+            let sent = o.mode.bitrate_hp() * o.seconds / 1504.0;
+            println!("DVB-T {w}: {lock:?}, {packets} of {sent:.0} packets");
+            assert_eq!((got, lock), (w, Lock::Locked), "DVB-T {w}");
+            assert!(packets as f64 > 0.6 * sent, "DVB-T {w}: {packets} of {sent:.0}");
+
+            let cfg = T2Config::parse(&format!("2k-1/32-pp4-qpsk-2/3-short-rot-ti=1-{}", w.token())).unwrap();
+            let cfg = T2Config { l1_mod: L1Mod::Bpsk, ..cfg };
+            let frames = (9.0 / cfg.frame_s()).ceil() as usize;
+            let sent = cfg.ts_rate_bps() * 9.0 / 1504.0;
+            let o = T2SimOptions { cfg, ts_file: None, frames, out_rate_hz: Some(rate), level_dbfs: -18.0, channel };
+            x.clear();
+            generate_t2(&o, |b| {
+                x.extend_from_slice(b);
+                Ok(())
+            })
+            .unwrap();
+            let (got, lock, packets) = run(fixed(), &x, rate);
+            println!("DVB-T2 {w}: {lock:?}, {packets} of {sent:.0} packets");
+            assert_eq!((got, lock), (w, Lock::Locked), "DVB-T2 {w}");
+            assert!(packets as f64 > 0.85 * sent, "DVB-T2 {w}: {packets} of {sent:.0}");
+        }
     }
 
     #[test]

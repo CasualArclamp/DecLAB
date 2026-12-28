@@ -146,7 +146,7 @@ impl T2Config {
         for tok in spec.split('-') {
             let t = tok.to_ascii_lowercase();
             match t.as_str() {
-                b if b.ends_with("mhz") => {
+                b if b.ends_with("mhz") || b.ends_with("khz") => {
                     bandwidth = Bandwidth::parse(b)
                         .filter(|b| b.t2())
                         .ok_or(format!("not a DVB-T2 bandwidth: {b}"))?;
