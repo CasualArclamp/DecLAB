@@ -24,6 +24,7 @@ in Rust, all from one portable `.exe`.
 | 〰️ **Analog** | FM with RDS, NFM, AM, USB, LSB, DSB and CW; squelch by level, SNR or noise |
 | 📟 **Pagers** | POCSAG and FLEX |
 | 🌡️ **ISM devices** | Weather stations and sensors, remotes and door/window sensors, tyre-pressure sensors, energy monitors and meters on 433, 868, 315, 345 and 915 MHz, as [rtl_433](https://github.com/merbanan/rtl_433) decodes them (Oregon Scientific, Acurite, LaCrosse, Fine Offset/Ecowitt, Bresser, Nexus and more), plus your own flex decoders; bursts found anywhere in a 2 MHz channel, several at once |
+| 🎈 **Radiosondes** | Weather balloons on 400 to 406 MHz: Vaisala RS41, Meteomodem M10 and M20, found by themselves. The card and the table show the serial number, the GPS position, the altitude, the speed, the temperature and the humidity ([details](docs/DESIGN.md#42-radiosondes-2026-12-28-issue-40)) |
 | 📡 **LoRa mesh** | Meshtastic and MeshCore: every LoRa preset (SF7–12, all ten bandwidths 7.8–500 kHz) found by itself; Meshtastic's default channels decrypted (text, positions, node info, telemetry), MeshCore's adverts and Public channel; LoRaWAN headers (DevAddr, FCnt, port, join requests); each frame placed in its region's channel and data rate (LoRaWAN Regional Parameters plans, Meshtastic regions); nodes, messages and packets tables |
 | 🎙️ **Digital voice** | DMR (Tier I, II and III, LRRP positions), NXDN48, NXDN96, P25 phase 1 and phase 2 (TDMA, scrambling found by itself; a control channel's grants open a VFO for each call) and TETRA, detected by itself; data as a hex dump, LRRP table and IP view |
 
@@ -39,12 +40,20 @@ for narrow signals: less CPU and a finer waterfall.
 sound, a WAV file a transmission, opened when a squelch opens or a digital
 voice call starts and closed after a pause, named for the time, frequency and
 decoder.
+**Spectrum height:** drag the frequency scale up or down to change the heights
+of the spectrum and the waterfall. Double-click the scale to go back.
+**Input level:** the blue bar at the top shows the RMS level of the radio in
+dBFS.
 
 ## Screenshots
 
 **DVB-T/T2:** the multiplex, its services and the constellation.
 
 ![DVB-T](docs/images/dvbt.jpg)
+
+**Narrow-band DVB-T2:** an amateur 333 kHz channel.
+
+![Narrow-band DVB-T2](docs/images/dvbt2-narrow.jpg)
 
 **DAB+:** the ensemble's services, HE-AAC v2 sound and the station's text.
 
@@ -74,6 +83,11 @@ latest readings; the band's bursts, the last one's pulses, and a log line a
 message.
 
 ![ISM devices](docs/images/ism.jpg)
+
+**Radiosondes:** the telemetry of a weather balloon, with its altitude in a
+graph.
+
+![Radiosondes](docs/images/sonde.jpg)
 
 **LoRa mesh:** Meshtastic and MeshCore nodes, messages and every packet,
 with the preset it was sent on, its SNR against what it needs, and the
@@ -199,7 +213,8 @@ borrows from them: [mbelib](https://github.com/szechyjs/mbelib) (AMBE+2 and
 IMBE), DSD, MMDVMHost, SDRTrunk, Dream and welle.io. The ISM device
 decoders, pulse slicers and flex decoder are ported from
 [rtl_433](https://github.com/merbanan/rtl_433) (GPL-2.0-or-later), credited
-in each file. The LoRa coding chain is ported from
+in each file. The radiosonde formats and formulas come from
+[rs1729/RS](https://github.com/rs1729/RS) (zilog80, GPL-3.0). The LoRa coding chain is ported from
 [gr-lora_sdr](https://github.com/tapparelj/gr-lora_sdr) (GPL-3.0-or-later);
 the Meshtastic field numbers come from
 [meshtastic/protobufs](https://github.com/meshtastic/protobufs) (GPL-3.0)

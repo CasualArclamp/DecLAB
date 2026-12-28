@@ -25,6 +25,7 @@ mod p25;
 mod p25p2;
 mod pagers;
 mod sat;
+mod sonde;
 mod tetra;
 mod voice;
 
@@ -46,6 +47,7 @@ pub static ALL: &[&dyn DecoderFactory] = &[
     &voice::Factory,
     &pagers::Factory,
     &ism::Factory,
+    &sonde::Factory,
     &lora::Factory,
     &level::Factory,
 ];
