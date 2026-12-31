@@ -42,7 +42,7 @@ decdvbt-mheg = { path = "../../crates/decdvbt-mheg" }
 anyhow.workspace = true
 # The glow (OpenGL) renderer instead of eframe's default wgpu, as in the
 # other Dec apps. "x11"/"wayland" only matter on Linux.
-eframe = { version = "0.36.2", default-features = false, features = ["default_fonts", "glow", "x11", "wayland"] }
+eframe = { version = "0.36.2", default-features = false, features = ["default_fonts", "glow", "links", "x11", "wayland"] }
 # Native file dialogs (Win32 on Windows, XDG desktop portal on Linux).
 rfd = "0.17.2"
 # PNG output for --screenshot (documentation and smoke tests); PNG and JPEG

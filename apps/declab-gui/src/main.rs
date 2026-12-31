@@ -22,6 +22,7 @@
 // `parent_console` gives back the output a shell expects.
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
+mod about;
 mod band;
 mod data_tabs;
 mod epg_view;
@@ -114,6 +115,8 @@ struct Options {
     window: Option<String>,
     /// `--settings`: open with the Settings window up (for screenshots).
     settings: bool,
+    /// `--about`: open with the About window up.
+    about: bool,
     /// `--optimise`: run the Airspy gain optimiser once the radio is up (it
     /// changes the gains, and the result is kept in the preferences).
     optimise: bool,
@@ -203,6 +206,7 @@ impl Options {
                     }
                 }
                 "--settings" => o.settings = true,
+                "--about" => o.about = true,
                 "--optimise" | "--optimize" => o.optimise = true,
                 "--vfo" => {
                     let v = value("ID@FREQ")?;
@@ -454,6 +458,7 @@ struct App {
     /// `declab_decoders::ALL`; the Settings window shows them.
     panels: Vec<Option<Box<dyn Panel>>>,
     settings_open: bool,
+    about_open: bool,
     /// What follows a decoder's transport stream: services, player, guide.
     tv: tv::Tv,
     /// Digital voice's tabs over the right-hand box: heard, hex, LRRP, IP.
@@ -664,6 +669,7 @@ impl App {
                 })
                 .collect(),
             settings_open: opts.settings,
+            about_open: opts.about,
             tv: {
                 let mut t = tv::Tv::new(opts.window.as_deref());
                 // Screenshot (test) runs are silent.
@@ -2358,6 +2364,9 @@ impl App {
                         self.settings_open = !self.settings_open;
                         self.settings_page = self.settings_page.or(Some(self.dec));
                     }
+                    if ui.button("About").clicked() {
+                        self.about_open = !self.about_open;
+                    }
                     if self.makes_sound() {
                         ui.add_space(16.0);
                         ui.label(RichText::new("volume").color(Color32::GRAY));
@@ -2806,6 +2815,8 @@ impl eframe::App for App {
                     None => {}
                 }
             });
+
+        about::window(&ctx, &mut self.about_open);
 
         // The Settings window.
         if self.settings_open {
